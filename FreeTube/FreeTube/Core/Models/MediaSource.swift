@@ -25,12 +25,19 @@ struct MediaStream: Hashable, Sendable {
 struct MediaSource: Sendable {
     let streams: [MediaStream]
 
-    /// Prefer HLS, then muxed MP4. Never pass isolated video or DASH fragments to AVPlayer
+    /// Prefer a suitable low-resolution muxed MP4, otherwise HLS. Never pass isolated video or DASH fragments to AVPlayer
     /// as though they were complete video files. Keep other resolutions as fallback choices.
     func direct(quality: VideoQuality) -> [MediaStream] {
         if quality == .audioOnly { return audio }
-        return streams.filter { $0.kind == .hls } +
-            orderedVideo(streams.filter { $0.kind == .combined }, quality: quality)
+        let hls = streams.filter { $0.kind == .hls }
+        let combined = orderedVideo(streams.filter { $0.kind == .combined }, quality: quality)
+        // For low-resolution settings a suitable self-contained MP4 avoids an extra
+        // manifest and segment negotiation. Preserve adaptive HLS for higher resolutions.
+        if let cap = quality.heightCap, cap <= 480,
+           let first = combined.first, let height = first.height, height <= cap, height >= cap / 2 {
+            return [first] + hls + Array(combined.dropFirst())
+        }
+        return hls + combined
     }
 
     var audio: [MediaStream] {

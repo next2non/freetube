@@ -259,6 +259,14 @@ struct PopupContentWrapper: View {
                         Image(systemName: "forward.fill")
                             .foregroundStyle(Color.primary)
                     }
+                    Button {
+                        player.dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .foregroundStyle(Color.primary)
+                    }
+                    .accessibilityLabel("Dismiss player")
+
                 }
             }
             // Pump the mirrored state whenever any input changes. iOS 17's @Observable observation

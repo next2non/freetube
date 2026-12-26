@@ -210,11 +210,25 @@ final class FetchViewModel {
         let progressive = usable.filter { $0.isProgressive }
         let audioOnly = usable.filter { $0.isAudioOnly }
 
-        let bestVideoOnly = videoOnly.max(by: Self.videoRank)
-        let bestProgressive = progressive.max(by: Self.videoRank)
-        let bestAudioOnly = audioOnly.max { ($0.abr ?? 0) < ($1.abr ?? 0) }
+        let ceiling = preferences.preferredQuality.heightCap ?? 1080
+        let desired = ceiling > 0 ? ceiling : 1080
+        func capped(_ formats: [RemoteFormat]) -> [RemoteFormat] {
+            let within = formats.filter { ($0.height ?? 0) <= desired }
+            return within.isEmpty ? formats : within
+        }
+        let bestVideoOnly = capped(videoOnly).max(by: Self.videoRank)
+        let bestProgressive = capped(progressive).max(by: Self.videoRank)
+        let bestAudioOnly = audioOnly.max {
+            let lhsAAC = $0.acodec?.lowercased().hasPrefix("mp4a") == true || $0.acodec?.lowercased().hasPrefix("aac") == true
+            let rhsAAC = $1.acodec?.lowercased().hasPrefix("mp4a") == true || $1.acodec?.lowercased().hasPrefix("aac") == true
+            return lhsAAC == rhsAAC ? ($0.abr ?? 0) < ($1.abr ?? 0) : !lhsAAC
+        }
 
-        if let v = bestVideoOnly {
+        if let p = bestProgressive, Self.codecTier(p.vcodec) >= 2,
+           (p.height ?? 0) >= min(desired, bestVideoOnly?.height ?? desired) {
+            selectedVideoFormat = p
+            selectedAudioFormat = nil
+        } else if let v = bestVideoOnly, bestAudioOnly != nil {
             selectedVideoFormat = v
             selectedAudioFormat = bestAudioOnly
         } else if let p = bestProgressive {

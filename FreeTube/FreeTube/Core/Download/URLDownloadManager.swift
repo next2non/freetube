@@ -1,4 +1,6 @@
+import AVFoundation
 import CryptoKit
+import PythonKit
 import Foundation
 import OSLog
 
@@ -6,20 +8,8 @@ import OSLog
 /// Used by the **Link** tab. Independent of the YouTube-specific `DownloadManager` so
 /// non-YouTube workflows don't drag along Video / SwiftData / queue-priority concerns.
 ///
-/// **Dispatch by protocol** (CLAUDE.md §15.3 — yt-dlp's Python-side ffmpeg merger hangs):
-///   - `.https` (plain HTTP/HTTPS direct file) → `URLSession.bytes(for:)` with real %-progress.
-///   - `.hls` (m3u8 manifest) → `FFmpegRunner.run(["-i", url, "-c", "copy", …])`. ffmpeg reads
-///     the manifest, fetches segments, writes a single mp4. No incremental progress (FFmpegSupport
-///     doesn't surface stderr), so the UI shows an indeterminate spinner with elapsed time.
-///   - `.dash` (http_dash_segments) → same as HLS (best-effort; ffmpeg's mpd handling may not
-///     match yt-dlp's fragmented-mp4 reconstruction for every site).
-///   - `.unsupported` → throws immediately.
-///
-/// **Adaptive pairing.** When the user picks a video-only format, we transparently also
-/// download the best matching audio-only format and mux them with `ffmpeg -c copy`. Same
-/// approach the YouTubeKit fallback path in `DownloadManager.runYouTubeKitFallback` uses.
-/// Audio-only picks don't pair — they download alone.
-///
+/// Direct files use Foundation's native download API. Fragmented streams use yt-dlp's
+/// native fragment downloader; FFmpeg only assembles or converts staged local files.
 /// **Output location.** Files land at `Documents/<sanitized title>.<ext>`, alongside
 /// YouTube downloads. Visible in the Files app, surfaced by `DownloadsStore`'s scan.
 @available(iOS 17.0, *)
@@ -116,21 +106,21 @@ final class URLDownloadManager {
                 self.persistCompletion(originalURL: originalURL, media: media, fileURL: url)
                 self.publishExternalSnapshot(originalURL: originalURL, title: media.title, state: .completed(url))
                 self.scheduleSnapshotRemoval(originalURL: originalURL)
-                self.log.info("[fetch] DONE key=\(key, privacy: .public) → \(url.lastPathComponent, privacy: .public)")
+                self.log.info("[fetch] DONE key=\(key, privacy: .private) → \(url.lastPathComponent, privacy: .public)")
             } catch is CancellationError {
                 settled?.state = .failed("Cancelled")
                 if let job = settled { self.jobs[key] = job }
                 self.taskHandles[key] = nil
                 self.publishExternalSnapshot(originalURL: originalURL, title: media.title, state: .failed("Cancelled"))
                 self.scheduleSnapshotRemoval(originalURL: originalURL)
-                self.log.info("[fetch] CANCELLED key=\(key, privacy: .public)")
+                self.log.info("[fetch] CANCELLED key=\(key, privacy: .private)")
             } catch {
                 settled?.state = .failed(error.localizedDescription)
                 if let job = settled { self.jobs[key] = job }
                 self.taskHandles[key] = nil
                 self.publishExternalSnapshot(originalURL: originalURL, title: media.title, state: .failed(error.localizedDescription))
                 self.scheduleSnapshotRemoval(originalURL: originalURL)
-                self.log.error("[fetch] FAILED key=\(key, privacy: .public): \(String(describing: error), privacy: .public)")
+                self.log.error("[fetch] FAILED key=\(key, privacy: .private): \(error.localizedDescription, privacy: .private)")
             }
         }
 
@@ -176,10 +166,8 @@ final class URLDownloadManager {
         }
     }
 
-    /// Cancels a live download. The `URLSession.bytes` loop checks `Task.checkCancellation()`
-    /// after every 64KB chunk, so HTTPS downloads stop quickly. The ffmpeg-driven HLS/DASH
-    /// path can't be interrupted mid-segment (FFmpegSupport has no cancellation hook), so
-    /// HLS downloads finish their current ffmpeg call before the cancel takes effect.
+    /// Cancel Foundation transfers immediately. Python and FFmpeg operations must return
+    /// before their worker can stop; cancellation prevents publication of their output.
     ///
     /// Idempotent — calling cancel on a job that already terminated is a no-op.
     func cancel(url: String) {
@@ -188,7 +176,7 @@ final class URLDownloadManager {
             jobs[url] = nil
             return
         }
-        log.info("[fetch] cancel requested for url=\(url, privacy: .public)")
+        log.info("[fetch] cancel requested for url=\(url, privacy: .private)")
         task.cancel()
         // Don't remove the job entry — the observer Task will land in the `is CancellationError`
         // branch above and write a terminal `.failed("Cancelled")` state, which the UI uses
@@ -279,6 +267,10 @@ final class URLDownloadManager {
         let fetchDir = Self.fetchDirectory()
         try FileManager.default.createDirectory(at: fetchDir, withIntermediateDirectories: true)
         let baseName = Self.uniqueBaseName(media: media, originalURL: key)
+        let staging = FileManager.default.temporaryDirectory.appendingPathComponent("FreeTubeLink-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: staging) }
+        let fragments = max(1, min(16, preferences.concurrentFragments))
 
         // Resolve the three cases the public-API doc-comment enumerates. After this block,
         // `mode` carries everything `execute` needs to dispatch without re-doing the
@@ -305,267 +297,189 @@ final class URLDownloadManager {
             }
         }
 
+        let output: URL
         switch mode {
         case .single(let format, let audioOnly):
-            return try await downloadSingle(format: format, audioOnly: audioOnly, conversion: conversion, baseName: baseName, fetchDir: fetchDir, key: key)
+            output = try await downloadSingle(format: format, audioOnly: audioOnly, conversion: conversion,
+                                              baseName: baseName, staging: staging, key: key, fragments: fragments)
         case .adaptive(let videoFmt, let audioFmt):
-            return try await downloadAdaptive(video: videoFmt, audio: audioFmt, conversion: conversion, baseName: baseName, fetchDir: fetchDir, key: key)
+            output = try await downloadAdaptive(video: videoFmt, audio: audioFmt, conversion: conversion,
+                                                baseName: baseName, staging: staging, key: key, fragments: fragments)
         }
-    }
-
-    /// Dispatch the single-source path (progressive, audio-only, or a video-only format the
-    /// user explicitly chose without pairing audio). Honors `conversion` — when either
-    /// video→H.264 or audio→MP3 is on, we always finish through ffmpeg so the codec/container
-    /// can be rewritten in a single pass.
-    private nonisolated func downloadSingle(format: RemoteFormat, audioOnly: Bool, conversion: ConversionOptions, baseName: String, fetchDir: URL, key: String) async throws -> URL {
-        guard format.protocolKind != .unsupported else {
-            throw FetchError.unsupportedProtocol(format.rawProtocol)
-        }
-        guard let url = format.url else { throw FetchError.missingURL }
-
-        let ext = Self.outputExtension(audioOnly: audioOnly, format: format, conversion: conversion)
-        let destination = fetchDir.appendingPathComponent("\(baseName).\(ext)")
-        try? FileManager.default.removeItem(at: destination)
-
-        let needsTranscode = conversion.requiresReencode(audioOnly: audioOnly, format: format)
-        log.info("[fetch] single start key=\(key, privacy: .public) format=\(format.id, privacy: .public) protocol=\(format.rawProtocol, privacy: .public) audioOnly=\(audioOnly, privacy: .public) transcode=\(needsTranscode, privacy: .public)")
-
-        switch format.protocolKind {
-        case .https:
-            if needsTranscode {
-                // Download to a temp file first, then transcode. Direct URLSession download
-                // gives real %-progress; ffmpeg's transcode pass is silent (FFmpegSupport
-                // doesn't surface stderr) but typically much faster than the network leg.
-                let dlTmp = fetchDir.appendingPathComponent(".\(baseName).source.\(format.ext)")
-                defer { try? FileManager.default.removeItem(at: dlTmp) }
-                try await downloadDirect(url: url, destination: dlTmp, key: key, totalBytes: format.filesize)
-                try await runTranscode(input: dlTmp, destination: destination, conversion: conversion, audioOnly: audioOnly, key: key)
-            } else {
-                try await downloadDirect(url: url, destination: destination, key: key, totalBytes: format.filesize)
+        try Task.checkCancellation()
+        guard Self.nonempty(output) else { throw FetchError.invalidMedia }
+        if ["mp4", "m4a", "mp3"].contains(output.pathExtension.lowercased()) {
+            let asset = AVURLAsset(url: output)
+            guard (try? await asset.load(.isPlayable)) == true else { throw FetchError.invalidMedia }
+            if video != nil {
+                guard let tracks = try? await asset.loadTracks(withMediaType: .video), !tracks.isEmpty else { throw FetchError.invalidMedia }
             }
-        case .hls, .dash:
-            // ffmpeg already drives the HLS/DASH leg; transcoding is just a flag swap on the
-            // same invocation (one-pass download+transcode).
-            try await downloadViaFfmpeg(url: url, destination: destination, conversion: conversion, key: key, audioOnly: audioOnly)
-        case .unsupported:
-            throw FetchError.unsupportedProtocol(format.rawProtocol)
+            if audio != nil || video?.hasAudio == true {
+                guard let tracks = try? await asset.loadTracks(withMediaType: .audio), !tracks.isEmpty else { throw FetchError.invalidMedia }
+            }
         }
-        return destination
-    }
-
-    /// Dispatch the adaptive (video-only + audio-only) path: download both, then mux with
-    /// `ffmpeg` into a single mp4. Codec flags from `conversion` are applied during the mux —
-    /// no separate transcode pass. CLAUDE.md §15.3: this is Swift-side, not yt-dlp's merger.
-    private nonisolated func downloadAdaptive(video: RemoteFormat, audio: RemoteFormat, conversion: ConversionOptions, baseName: String, fetchDir: URL, key: String) async throws -> URL {
-        guard video.protocolKind != .unsupported else { throw FetchError.unsupportedProtocol(video.rawProtocol) }
-        guard audio.protocolKind != .unsupported else { throw FetchError.unsupportedProtocol(audio.rawProtocol) }
-        guard let vURL = video.url, let aURL = audio.url else { throw FetchError.missingURL }
-
-        let destination = fetchDir.appendingPathComponent("\(baseName).mp4")
-        try? FileManager.default.removeItem(at: destination)
-
-        let videoTmp = fetchDir.appendingPathComponent(".\(baseName).video.\(video.ext)")
-        let audioTmp = fetchDir.appendingPathComponent(".\(baseName).audio.\(audio.ext)")
-        defer {
-            try? FileManager.default.removeItem(at: videoTmp)
-            try? FileManager.default.removeItem(at: audioTmp)
-        }
-
-        log.info("[fetch] adaptive start key=\(key, privacy: .public) video=\(video.id, privacy: .public) audio=\(audio.id, privacy: .public) v2h264=\(conversion.videoToH264, privacy: .public) a2mp3=\(conversion.audioToMP3, privacy: .public)")
-
-        try await downloadAny(format: video, url: vURL, destination: videoTmp, key: key, phaseLabel: "Video")
-        try await downloadAny(format: audio, url: aURL, destination: audioTmp, key: key, phaseLabel: "Audio")
-
-        try await updateState(key: key, .processing(conversion.requiresReencode(audioOnly: false, format: video) ? "Converting + combining…" : "Combining video + audio…"))
-        var args: [String] = [
-            "ffmpeg",
-            "-y",
-            "-hide_banner",
-            "-loglevel", "warning",
-            "-i", videoTmp.path,
-            "-i", audioTmp.path,
-        ]
-        args.append(contentsOf: Self.videoCodecArgs(conversion: conversion))
-        args.append(contentsOf: Self.audioCodecArgs(conversion: conversion))
-        args.append(contentsOf: [
-            "-map", "0:v:0",
-            "-map", "1:a:0",
-            "-movflags", "+faststart",
-            destination.path
-        ])
-        let exit = await FFmpegRunner.shared.run(args)
-        guard exit == 0, FileManager.default.fileExists(atPath: destination.path) else {
-            log.error("[fetch] mux failed exit=\(exit, privacy: .public)")
-            throw FetchError.muxFailed(exit: Int(exit))
-        }
-        return destination
-    }
-
-    /// Post-download transcode pass for the single-source HTTPS path. Reads a local temp
-    /// file and writes the final destination with the requested codec/container.
-    private nonisolated func runTranscode(input: URL, destination: URL, conversion: ConversionOptions, audioOnly: Bool, key: String) async throws {
-        try await updateState(key: key, .processing("Converting…"))
-        var args: [String] = [
-            "ffmpeg",
-            "-y",
-            "-hide_banner",
-            "-loglevel", "warning",
-            "-i", input.path,
-        ]
-        if audioOnly {
-            args.append("-vn")
-            args.append(contentsOf: Self.audioCodecArgs(conversion: conversion))
+        let destination = fetchDir.appendingPathComponent(output.lastPathComponent)
+        if FileManager.default.fileExists(atPath: destination.path) {
+            _ = try FileManager.default.replaceItemAt(destination, withItemAt: output)
         } else {
-            args.append(contentsOf: Self.videoCodecArgs(conversion: conversion))
-            args.append(contentsOf: Self.audioCodecArgs(conversion: conversion))
-            args.append(contentsOf: ["-movflags", "+faststart"])
+            try FileManager.default.moveItem(at: output, to: destination)
         }
-        args.append(destination.path)
-        log.info("[fetch] transcode argv: \(args.joined(separator: " "), privacy: .public)")
-        let exit = await FFmpegRunner.shared.run(args)
-        guard exit == 0, FileManager.default.fileExists(atPath: destination.path) else {
-            throw FetchError.muxFailed(exit: Int(exit))
-        }
+        return destination
     }
 
-    /// Internal dispatch mode resolved from the (video, audio) selection. Keeps `execute`
-    /// shallow — each handler only sees what it needs.
     private enum Mode {
         case single(format: RemoteFormat, audioOnly: Bool)
         case adaptive(video: RemoteFormat, audio: RemoteFormat)
     }
 
-    /// Dispatcher used inside the two-source path. Picks URLSession or ffmpeg based on the
-    /// per-track format's protocol. The mux step that follows handles all codec rewriting,
-    /// so this leg always copies bytes (no `conversion` passed in).
-    private nonisolated func downloadAny(format: RemoteFormat, url: URL, destination: URL, key: String, phaseLabel: String) async throws {
-        try await updateState(key: key, .downloading(progress: 0, phase: phaseLabel))
-        switch format.protocolKind {
-        case .https:
-            try await downloadDirect(url: url, destination: destination, key: key, totalBytes: format.filesize, phaseLabel: phaseLabel)
-        case .hls, .dash:
-            // No conversion at this leg — the mux step rewrites codecs as needed.
-            try await downloadViaFfmpeg(url: url, destination: destination, conversion: ConversionOptions(), key: key, audioOnly: format.isAudioOnly, phaseLabel: phaseLabel)
-        case .unsupported:
-            throw FetchError.unsupportedProtocol(format.rawProtocol)
+    private nonisolated func downloadSingle(format: RemoteFormat, audioOnly: Bool, conversion: ConversionOptions,
+                                             baseName: String, staging: URL, key: String, fragments: Int) async throws -> URL {
+        let source = try await downloadAny(format: format, staging: staging, key: key, phase: "Media", fragments: fragments)
+        let ext = audioOnly ? (conversion.audioToMP3 ? "mp3" : Self.safeExtension(source.pathExtension)) : "mp4"
+        let destination = staging.appendingPathComponent("\(baseName).\(ext)")
+        let nativeMP4 = source.pathExtension.lowercased() == "mp4" && (!format.hasAudio || Self.isAAC(format.acodec))
+        let needsProcessing = conversion.requiresReencode(audioOnly: audioOnly, format: format)
+            || (!audioOnly && !nativeMP4)
+            || format.protocolKind == .hls
+        if !needsProcessing {
+            try FileManager.default.moveItem(at: source, to: destination)
+            return destination
         }
+        try await updateState(key: key, .processing("Preparing media…"))
+        var args = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "warning", "-i", source.path]
+        if audioOnly {
+            args += ["-vn", "-map", "0:a:0"] + Self.audioCodecArgs(codec: format.acodec, conversion: conversion, mp4: ext == "m4a")
+        } else {
+            args += ["-map", "0:v:0", "-map", "0:a:0?"] + Self.videoCodecArgs(conversion: conversion)
+            if format.hasAudio { args += Self.audioCodecArgs(codec: format.acodec, conversion: conversion, mp4: true) }
+        }
+        if ["mp4", "m4a"].contains(ext) { args += ["-movflags", "+faststart"] }
+        args.append(destination.path)
+        try await runFFmpeg(args, destination: destination)
+        return destination
     }
 
-    /// Plain HTTPS download via `URLSession.bytes`. Mirrors `DownloadManager.downloadStream`
-    /// — same 64 KB buffered writes, same progress emission via the actor-isolated state map.
-    private nonisolated func downloadDirect(url: URL, destination: URL, key: String, totalBytes: Int64?, phaseLabel: String? = nil) async throws {
-        var request = URLRequest(url: url)
-        // Some CDNs reject default URLSession UA; use a generic browser string. yt-dlp itself
-        // does the same. We don't carry cookies — generic URLs are usually unauthenticated.
-        request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.2 Safari/605.1.15", forHTTPHeaderField: "User-Agent")
-        let (bytes, response) = try await URLSession.shared.bytes(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw FetchError.httpStatus((response as? HTTPURLResponse)?.statusCode ?? -1)
-        }
-        let expected: Int64 = http.expectedContentLength > 0 ? http.expectedContentLength : (totalBytes ?? 0)
+    private nonisolated func downloadAdaptive(video: RemoteFormat, audio: RemoteFormat, conversion: ConversionOptions,
+                                               baseName: String, staging: URL, key: String, fragments: Int) async throws -> URL {
+        // Separate native files can transfer simultaneously; Python calls remain serialized.
+        async let videoFile = downloadAny(format: video, staging: staging, key: key, phase: "Video", fragments: fragments)
+        async let audioFile = downloadAny(format: audio, staging: staging, key: key, phase: "Audio",
+                                          fragments: video.protocolKind == .https && audio.protocolKind == .https ? 1 : fragments)
+        let (v, a) = try await (videoFile, audioFile)
+        try await updateState(key: key, .processing("Combining video + audio…"))
+        let destination = staging.appendingPathComponent("\(baseName).mp4")
+        var args = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "warning",
+                    "-i", v.path, "-i", a.path, "-map", "0:v:0", "-map", "1:a:0"]
+        args += Self.videoCodecArgs(conversion: conversion)
+        args += Self.audioCodecArgs(codec: audio.acodec, conversion: conversion, mp4: true)
+        args += ["-movflags", "+faststart", destination.path]
+        try await runFFmpeg(args, destination: destination)
+        return destination
+    }
 
-        FileManager.default.createFile(atPath: destination.path, contents: nil)
-        guard let handle = try? FileHandle(forWritingTo: destination) else {
-            throw FetchError.cannotWrite(destination.path)
-        }
-        defer { try? handle.close() }
+    private nonisolated func runFFmpeg(_ args: [String], destination: URL) async throws {
+        try Task.checkCancellation()
+        let exit = await FFmpegRunner.shared.run(args)
+        try Task.checkCancellation()
+        guard exit == 0, Self.nonempty(destination) else { throw FetchError.muxFailed(exit: Int(exit)) }
+    }
 
-        var buffer = Data()
-        buffer.reserveCapacity(65_536)
-        var written: Int64 = 0
-        var lastEmit: ContinuousClock.Instant = .now
-        for try await byte in bytes {
-            try Task.checkCancellation()
-            buffer.append(byte)
-            if buffer.count >= 65_536 {
-                try handle.write(contentsOf: buffer)
-                written += Int64(buffer.count)
-                buffer.removeAll(keepingCapacity: true)
-                // Throttle: emit at most ~5 updates / sec so we don't thrash the @Observable
-                // dictionary. Same throttle window `DownloadManager` uses for yt-dlp progress.
-                let now = ContinuousClock.now
-                if (now - lastEmit) > .milliseconds(200) {
-                    lastEmit = now
-                    let pct = expected > 0 ? Double(written) / Double(expected) : 0
-                    try await updateState(key: key, .downloading(progress: pct, phase: phaseLabel))
+    private nonisolated func downloadAny(format: RemoteFormat, staging: URL, key: String, phase: String,
+                                          fragments: Int) async throws -> URL {
+        guard format.protocolKind != .unsupported else { throw FetchError.unsupportedProtocol(format.rawProtocol) }
+        let folder = staging.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try await updateState(key: key, .downloading(progress: nil, phase: phase))
+        if format.protocolKind == .https, let url = format.url {
+            let file = folder.appendingPathComponent("media.\(Self.safeExtension(format.ext))")
+            do {
+                try await MediaFileTransfer.fetch(url: url, userAgent: format.userAgent, destination: file,
+                                                  sizeHint: format.filesize, parallelism: fragments) { [weak self] written, total in
+                    guard total > 0 else { return }
+                    Task { @MainActor [weak self] in
+                        guard let self, case .some(.downloading) = self.jobs[key]?.state else { return }
+                        try? await self.updateState(key: key, .downloading(progress: min(1, Double(written) / Double(total)), phase: phase))
+                    }
                 }
+                return file
+            } catch {
+                try Task.checkCancellation()
+                // A new extraction refreshes an expired URL; never retry rate limits.
+                if let failure = error as? MediaFileTransfer.Failure, case .http(429) = failure { throw error }
+                log.notice("direct transfer unavailable; refreshing selected format")
             }
         }
-        if !buffer.isEmpty {
-            try handle.write(contentsOf: buffer)
-            written += Int64(buffer.count)
+        // A DASH format URL is not necessarily an MPD manifest. Let yt-dlp handle fragment
+        // order, initialization segments, retries and concurrent-fragments itself.
+        let template = folder.appendingPathComponent("selected.%(ext)s").path
+        let argv = ["--ignore-config", "--no-playlist", "--no-simulate", "--socket-timeout", "20",
+                    "--ffmpeg-location", "/dev/null/no-ffmpeg", "--fixup", "never",
+                    "--hls-prefer-native", "--concurrent-fragments", String(fragments),
+                    "-f", format.id, "-o", template, "--", key]
+        do {
+            try await PythonRunner.shared.run(argv: argv, progress: { [weak self] info in
+                let written = Int(info["downloaded_bytes"] ?? 0) ?? 0
+                let total = Int(info["total_bytes"] ?? info["total_bytes_estimate"] ?? 0) ?? 0
+                guard total > 0 else { return }
+                Task { @MainActor [weak self] in
+                    guard let self, case .some(.downloading) = self.jobs[key]?.state else { return }
+                    try? await self.updateState(key: key, .downloading(progress: min(1, Double(written) / Double(total)), phase: phase))
+                }
+            }, log: { _, _ in })
+            try Task.checkCancellation()
+            let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])
+            if let file = files.first(where: { $0.deletingPathExtension().lastPathComponent == "selected" &&
+                !["part", "ytdl", "json"].contains($0.pathExtension.lowercased()) && Self.nonempty($0) }) { return file }
+        } catch {
+            try Task.checkCancellation()
+            log.notice("native extractor did not complete selected format")
         }
-        try handle.close()
-        log.info("[fetch] direct OK wrote=\(written, privacy: .public) → \(destination.lastPathComponent, privacy: .public)")
+        // Some HLS servers cannot use the native fragment downloader. FFmpeg may remux
+        // an actual HLS playlist; never feed it a guessed DASH fragments URL.
+        if format.protocolKind == .hls, let url = format.url {
+            let output = folder.appendingPathComponent(format.isAudioOnly ? "fallback.m4a" : "fallback.mp4")
+            var args = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "warning", "-rw_timeout", "20000000"]
+            if let agent = format.userAgent { args += ["-user_agent", agent] }
+            args += ["-i", url.absoluteString]
+            if format.isAudioOnly { args += ["-vn", "-map", "0:a:0"] }
+            else if format.isVideoOnly { args += ["-an", "-map", "0:v:0"] }
+            args += ["-c:v", "copy"]
+            if format.hasAudio { args += Self.audioCodecArgs(codec: format.acodec, conversion: ConversionOptions(), mp4: true) }
+            args += ["-movflags", "+faststart", output.path]
+            try await runFFmpeg(args, destination: output)
+            return output
+        }
+        throw FetchError.noMedia
     }
 
-    /// HLS / DASH path. ffmpeg reads the manifest URL directly and writes the output file
-    /// (one-pass download + optional transcode). Codec flags from `conversion` are baked
-    /// into the same invocation so we avoid a second pass.
-    ///
-    /// Progress is indeterminate — FFmpegSupport doesn't surface stderr — so the UI
-    /// shows "Stream · streaming…" with no percentage.
-    private nonisolated func downloadViaFfmpeg(url: URL, destination: URL, conversion: ConversionOptions, key: String, audioOnly: Bool, phaseLabel: String? = nil) async throws {
-        try await updateState(key: key, .downloading(progress: nil, phase: phaseLabel ?? (audioOnly ? "Audio stream" : "Stream")))
-
-        var args: [String] = [
-            "ffmpeg",
-            "-y", "-hide_banner", "-loglevel", "warning",
-            "-i", url.absoluteString,
-        ]
-        if audioOnly {
-            args.append("-vn")
-            args.append(contentsOf: Self.audioCodecArgs(conversion: conversion))
-        } else {
-            args.append(contentsOf: Self.videoCodecArgs(conversion: conversion))
-            args.append(contentsOf: Self.audioCodecArgs(conversion: conversion))
-            args.append(contentsOf: ["-movflags", "+faststart"])
-        }
-        args.append(destination.path)
-
-        log.info("[fetch] ffmpeg argv: \(args.joined(separator: " "), privacy: .public)")
-        let exit = await FFmpegRunner.shared.run(args)
-        guard exit == 0, FileManager.default.fileExists(atPath: destination.path) else {
-            log.error("[fetch] ffmpeg HLS/DASH failed exit=\(exit, privacy: .public)")
-            throw FetchError.muxFailed(exit: Int(exit))
-        }
+    private nonisolated static func nonempty(_ url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]) else { return false }
+        return values.isRegularFile == true && (values.fileSize ?? 0) > 0
     }
 
-    // MARK: - Codec helpers
+    private nonisolated static func safeExtension(_ raw: String) -> String {
+        let ext = raw.lowercased()
+        return ["mp4", "m4a", "mp3", "webm", "opus", "ogg", "wav", "aac", "mkv", "flac", "ts", "mov"].contains(ext) ? ext : "bin"
+    }
 
-    /// Video codec flags. When converting → H.264 via Apple's hardware encoder
-    /// (`h264_videotoolbox`); otherwise stream-copy. Bitrate is fixed at 4 Mbps which lands
-    /// near visually lossless for 1080p H.264; could be made adaptive later (read source
-    /// bitrate, pick a target a notch lower).
+    private nonisolated static func isAAC(_ codec: String?) -> Bool {
+        let name = codec?.lowercased() ?? ""
+        return name.hasPrefix("mp4a") || name.hasPrefix("aac")
+    }
+
     private nonisolated static func videoCodecArgs(conversion: ConversionOptions) -> [String] {
         if conversion.videoToH264 {
-            return [
-                "-c:v", "h264_videotoolbox",
-                "-b:v", "4M",
-                "-profile:v", "high",
-                "-pix_fmt", "yuv420p"
-            ]
+            return ["-c:v", "h264_videotoolbox", "-b:v", "4M", "-profile:v", "high", "-pix_fmt", "yuv420p"]
         }
         return ["-c:v", "copy"]
     }
 
-    /// Audio codec flags. When converting → MP3 via `libmp3lame`. Otherwise stream-copy
-    /// with the AAC-ADTS-to-ASC bitstream filter (a no-op for non-AAC inputs, required for
-    /// HLS AAC streams that ship in ADTS frames the MP4 muxer can't accept as-is).
-    private nonisolated static func audioCodecArgs(conversion: ConversionOptions) -> [String] {
-        if conversion.audioToMP3 {
-            return ["-c:a", "libmp3lame", "-b:a", "192k"]
-        }
-        return ["-c:a", "copy", "-bsf:a", "aac_adtstoasc"]
-    }
-
-    /// What extension the final file should land with. Audio-only outputs reuse the source
-    /// extension unless the user asked for MP3; video outputs are always mp4.
-    private nonisolated static func outputExtension(audioOnly: Bool, format: RemoteFormat, conversion: ConversionOptions) -> String {
-        if audioOnly {
-            return conversion.audioToMP3 ? "mp3" : format.ext
-        }
-        return "mp4"
+    // AAC's ADTS filter is not valid for Opus, MP3 or other codecs. FFmpeg's MP4
+    // muxer automatically handles AAC framing; convert incompatible audio only.
+    private nonisolated static func audioCodecArgs(codec: String?, conversion: ConversionOptions, mp4: Bool) -> [String] {
+        if conversion.audioToMP3 { return ["-c:a", "libmp3lame", "-b:a", "192k"] }
+        if mp4 && !isAAC(codec) { return ["-c:a", "aac", "-b:a", "160k"] }
+        return ["-c:a", "copy"]
     }
 
     // MARK: - State helpers
@@ -694,6 +608,8 @@ struct ConversionOptions: Sendable {
 @available(iOS 17.0, *)
 enum FetchError: Error, LocalizedError {
     case noAudioFormat
+    case noMedia
+    case invalidMedia
     case missingURL
     case unsupportedProtocol(String)
     case httpStatus(Int)
@@ -703,11 +619,13 @@ enum FetchError: Error, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .noAudioFormat: return "No audio track found in this URL."
+        case .noMedia: return "The selected format did not produce a complete file. Try a combined MP4 format."
+        case .invalidMedia: return "The saved media was incomplete or not playable. Try a compatible MP4 format."
         case .missingURL: return "yt-dlp didn't return a usable URL for the selected format."
         case .unsupportedProtocol(let proto): return "Streaming protocol '\(proto)' isn't supported yet."
         case .httpStatus(let code): return "Server returned HTTP \(code)."
         case .cannotWrite(let path): return "Couldn't write to \(path)."
-        case .muxFailed(let exit): return "ffmpeg failed (exit \(exit)). The stream may be DRM-protected."
+        case .muxFailed(let exit): return "ffmpeg failed (exit \(exit)). Try a combined MP4 format or select H.264/AAC."
         }
     }
 }

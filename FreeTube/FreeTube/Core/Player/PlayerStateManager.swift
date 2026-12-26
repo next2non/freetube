@@ -477,7 +477,7 @@ final class PlayerStateManager {
     /// no complete file is written to Downloads.
     /// A URL returned by an extractor is not proof it plays. Wait for AVFoundation to
     /// report readiness before declaring success; try another format when it fails.
-    private func tryPlayback(_ url: URL, quality: VideoQuality, generation: UUID, userAgent: String? = nil) async -> Bool {
+    private func tryPlayback(_ url: URL, quality: VideoQuality, generation: UUID, userAgent: String? = nil, readinessSeconds: Int = 12) async -> Bool {
         guard isCurrent(generation) else { return false }
         guard url.isFileURL || url.scheme?.lowercased() == "https" else { return false }
         let options: [String: Any] = userAgent.map { [AVURLAssetHTTPUserAgentKey: $0] } ?? [:]
@@ -485,13 +485,13 @@ final class PlayerStateManager {
         if !url.isFileURL, let height = quality.heightCap, height > 0 {
             item.preferredMaximumResolution = CGSize(width: CGFloat(height) * 16 / 9, height: CGFloat(height))
         }
-        return await waitUntilReady(item, generation: generation)
+        return await waitUntilReady(item, generation: generation, seconds: readinessSeconds)
     }
 
-    private func waitUntilReady(_ item: AVPlayerItem, generation: UUID) async -> Bool {
+    private func waitUntilReady(_ item: AVPlayerItem, generation: UUID, seconds: Int = 12) async -> Bool {
         guard isCurrent(generation) else { return false }
         loadItem(item)
-        for _ in 0..<48 {
+        for _ in 0..<(seconds * 8) {
             guard isCurrent(generation), player.currentItem === item else { return false }
             if item.status == .readyToPlay { return true }
             if item.status == .failed {
@@ -499,7 +499,7 @@ final class PlayerStateManager {
                 log.notice("candidate failed domain=\(error?.domain ?? "unknown", privacy: .public) code=\(error?.code ?? 0, privacy: .public)")
                 return false
             }
-            try? await Task.sleep(for: .milliseconds(250))
+            try? await Task.sleep(for: .milliseconds(125))
         }
         log.notice("candidate timed out before ready")
         return false
@@ -509,17 +509,26 @@ final class PlayerStateManager {
         let service = MediaSourceService()
         var seen = Set<MediaStream>()
         var adaptive: [(MediaStream, MediaStream)] = []
+        // Start the alternate metadata request while the native stream is opening.
+        // Cancel if native playback succeeds; this never downloads a complete video.
+        let alternate = Task { @MainActor in
+            try await Task.sleep(for: .milliseconds(500))
+            return try await service.resolve(videoID: videoID, tier: .alternate)
+        }
+        defer { alternate.cancel() }
         for tier in MediaSourceService.Tier.allCases {
             guard isCurrent(generation) else { return false }
             do {
-                let source = try await service.resolve(videoID: videoID, tier: tier)
+                let source: MediaSource
+                if tier == .alternate { source = try await alternate.value }
+                else { source = try await service.resolve(videoID: videoID, tier: tier) }
                 if quality != .audioOnly, let v = source.video(quality: quality).first, let a = source.audio.first {
                     adaptive.append((v, a))
                 }
                 for stream in source.direct(quality: quality).prefix(4) where seen.insert(stream).inserted {
                     guard isCurrent(generation) else { return false }
                     log.info("trying \(tier.rawValue, privacy: .public) \(String(describing: stream.kind), privacy: .public)")
-                    if await tryPlayback(stream.url, quality: quality, generation: generation, userAgent: stream.userAgent) { return true }
+                    if await tryPlayback(stream.url, quality: quality, generation: generation, userAgent: stream.userAgent, readinessSeconds: tier == .extractor ? 12 : 7) { return true }
                 }
             } catch {
                 log.notice("stream source \(tier.rawValue, privacy: .public) unavailable")

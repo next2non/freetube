@@ -22,7 +22,8 @@ struct MediaSourceTests {
                              isDislikedByUser: false, recommended: [], streamingURL: hls,
                              mediaUserAgent: "test", formats: formats)
         let source = MediaSource(info: info, formats: formats)
-        precondition(source.direct(quality: .p360).map(\.url) == [hls, combined].compactMap { $0 })
+        precondition(source.direct(quality: .p360).map(\.url) == [combined, hls].compactMap { $0 })
+        precondition(source.direct(quality: .p720).map(\.url) == [hls, combined].compactMap { $0 })
         precondition(source.direct(quality: .audioOnly).map(\.url) == [separateAudio].compactMap { $0 })
         precondition(source.video(quality: .p720).first?.url == separateVideo)
         precondition(source.audio.first?.url == separateAudio)

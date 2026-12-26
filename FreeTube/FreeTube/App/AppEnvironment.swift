@@ -6,9 +6,11 @@ import OSLog
 @available(iOS 17.0, *)
 @MainActor
 final class AppEnvironment {
+    static let shared = AppEnvironment()
+
     let playerStateManager = PlayerStateManager()
 
-    init() {
+    private init() {
         // Touch `LogFileWriter.shared` first so the file-logging writer (if enabled)
         // captures every subsequent line in this init — audio session setup, remote
         // commands, BG task registration, yt-dlp TTL refresh. The writer's own first
@@ -17,13 +19,15 @@ final class AppEnvironment {
         _ = LogFileWriter.shared
         AudioSessionConfigurator.configure()
         RemoteCommandCenter.wire(to: playerStateManager)
-        BackgroundDownloadCoordinator.shared.registerBackgroundTasks()
-        // Non-blocking weekly TTL check on the locally-cached yt-dlp Python module. If the
-        // cached copy is older than 7 days, fetch the latest from GitHub Releases in the
-        // background. Doesn't interfere with the next playback attempt — the download is
-        // detached and the cached copy stays usable until the new one fully lands. See
-        // `YtDlpUpdater` for the longer rationale.
-        YtDlpUpdater.shared.refreshIfStale()
+        // iOS 27 sideload diagnostic: do not initialize the embedded Python runtime
+        // from a cold launch. The first download/probe or Settings > Update now
+        // still initializes it on demand. Older OS versions retain the weekly refresh.
+        if #available(iOS 27.0, *) {
+            AppLog(subsystem: "com.leshko.freetube", category: "Startup")
+                .info("Cold-launch yt-dlp refresh deferred on iOS 27+")
+        } else {
+            YtDlpUpdater.shared.refreshIfStale()
+        }
         #if DEBUG
         runJavaScriptCoreSmokeTest()
         #endif

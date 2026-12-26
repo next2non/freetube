@@ -10,7 +10,7 @@ import OSLog
 /// - Register a `BGProcessingTaskRequest` for resumed downloads on next launch.
 ///
 /// Integration glue (call sites the project must wire up):
-/// 1. In `FreeTubeApp.init`, call `BackgroundDownloadCoordinator.shared.registerBackgroundTasks()`.
+/// 1. In the application delegate, call `BackgroundDownloadCoordinator.shared.registerBackgroundTasks()`.
 /// 2. Add the background-task identifier to `Info.plist` under `BGTaskSchedulerPermittedIdentifiers`.
 /// 3. In the app delegate's `handleEventsForBackgroundURLSession`, forward the completion handler to
 ///    `BackgroundDownloadCoordinator.shared.setBackgroundEventsCompletionHandler(_:identifier:)`.
@@ -22,6 +22,7 @@ final class BackgroundDownloadCoordinator: NSObject {
     static let bgTaskIdentifier = "com.leshko.freetube.resume-downloads"
 
     private let log = AppLog(subsystem: "com.leshko.freetube", category: "BGDownloads")
+    private var didAttemptRegistration = false
     private var backgroundCompletionHandler: (() -> Void)?
 
     lazy var session: URLSession = {
@@ -39,11 +40,23 @@ final class BackgroundDownloadCoordinator: NSObject {
     // MARK: - BG task lifecycle
 
     func registerBackgroundTasks() {
-        BGTaskScheduler.shared.register(
+        // Apple terminates an app that registers the same task identifier twice.
+        // Make this idempotent and explicitly use the main queue for this coordinator.
+        guard !didAttemptRegistration else { return }
+        didAttemptRegistration = true
+        let registered = BGTaskScheduler.shared.register(
             forTaskWithIdentifier: Self.bgTaskIdentifier,
-            using: nil
+            using: .main
         ) { [weak self] task in
-            self?.handle(task: task as? BGProcessingTask)
+            guard let self, let processingTask = task as? BGProcessingTask else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            self.handle(task: processingTask)
+        }
+        guard registered else {
+            log.error("BG task registration failed; background processing unavailable")
+            return
         }
         scheduleNextBackgroundTask()
     }

@@ -17,7 +17,9 @@ import SwiftData
 @available(iOS 17.0, *)
 @ModelActor
 actor PersistenceWriter {
-    static let shared = PersistenceWriter(modelContainer: PersistenceController.sharedContainer)
+    static let shared = PersistenceController.sharedContainer.map {
+        PersistenceWriter(modelContainer: $0)
+    }
 
     // MARK: - WatchHistoryEntry
 

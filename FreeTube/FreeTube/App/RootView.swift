@@ -82,9 +82,9 @@ struct RootView: View {
         // track the finger during the drag once playback became interactive. `.drag` alone is
         // what LNPopupUI ships for this exact use case; the popup bar's own tap-to-open still
         // works the same.
-        .popupInteractionStyle(UIViewController.PopupInteractionStyle.drag)
-        .popupCloseButtonStyle(LNPopupCloseButton.Style.none)
-        .popupBarStyle(LNPopupBar.Style.prominent)
+        .popupInteractionStyle(.drag)
+        .popupCloseButtonStyle(.none)
+        .popupBarStyle(.prominent)
         // Explicitly enable the thin progress line at the bottom of the popup bar so playback
         // and download progress are always visible without expanding the player.
         .popupBarProgressViewStyle(.bottom)

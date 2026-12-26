@@ -113,7 +113,11 @@ struct SettingsScreen: View {
                 } header: {
                     Text(verbatim: "yt-dlp")
                 } footer: {
-                    Text("yt-dlp is the engine that resolves YouTube stream URLs. FreeTube auto-refreshes it every 7 days from the official GitHub release. Tap Update now if a video stops playing — newer versions often fix breakage caused by YouTube's API changes.")
+                    if #available(iOS 27.0, *) {
+                        Text("yt-dlp loads on demand on iOS 27 and later. Tap Update now to refresh it from GitHub.")
+                    } else {
+                        Text("yt-dlp is the engine that resolves YouTube stream URLs. FreeTube auto-refreshes it every 7 days from the official GitHub release. Tap Update now if a video stops playing — newer versions often fix breakage caused by YouTube's API changes.")
+                    }
                 }
 
                 Section {

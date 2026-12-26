@@ -1,0 +1,141 @@
+name: Build FreeTube IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ios27-fix]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      PROJECT: FreeTube/FreeTube.xcodeproj
+      DERIVED_DATA: build
+      APP: build/Build/Products/Release-iphoneos/FreeTube.app
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Check toolchain
+        run: |
+          set -euo pipefail
+          mkdir -p diagnostics
+          {
+            xcodebuild -version
+            xcrun --sdk iphoneos --show-sdk-version
+            git rev-parse HEAD
+          } | tee diagnostics/toolchain.txt
+          xcodebuild -version | grep -E '^Xcode 27([.]|$)'
+
+      - name: Resolve dependencies
+        run: |
+          set -euo pipefail
+          xcodebuild -resolvePackageDependencies \
+            -project "$PROJECT" -scheme FreeTube \
+            -derivedDataPath "$DERIVED_DATA" 2>&1 | tee diagnostics/resolve.log
+          lock="$PROJECT/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+          cp "$lock" diagnostics/Package.resolved
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          pins = {p["identity"]: p["state"].get("version", "") for p in
+                  json.loads(Path("diagnostics/Package.resolved").read_text())["pins"]}
+          assert pins.get("lnpopupui") == "4.0.6", pins
+          assert tuple(map(int, pins["lnpopupcontroller"].split("."))) >= (4, 6, 6), pins
+          print("Resolved iOS 27 popup dependency versions:", pins["lnpopupui"], pins["lnpopupcontroller"])
+          PY
+
+      - name: Build unsigned arm64 app
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project "$PROJECT" \
+            -scheme FreeTube \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$DERIVED_DATA" \
+            -disableAutomaticPackageResolution \
+            ARCHS=arm64 \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            DEBUG_INFORMATION_FORMAT=dwarf-with-dsym \
+            build 2>&1 | tee diagnostics/build.log
+
+      - name: Validate payload and inspect linked frameworks
+        run: |
+          set -euo pipefail
+          test -f "$APP/Info.plist"
+          plutil -lint "$APP/Info.plist"
+          binary="$APP/$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$APP/Info.plist")"
+          test -f "$binary"
+          xcrun lipo -verify_arch arm64 "$binary"
+          {
+            plutil -p "$APP/Info.plist"
+            xcrun dwarfdump --uuid "$binary"
+            xcrun vtool -show-build "$binary"
+            xcrun otool -L "$binary"
+            echo "Embedded frameworks:"
+            if [ -d "$APP/Frameworks" ]; then
+              find "$APP/Frameworks" -maxdepth 2 -type f -print
+            fi
+          } | tee diagnostics/binary.txt
+          # Catch missing directly linked embedded frameworks before packaging.
+          python3 - <<'PY'
+          import os, pathlib, plistlib, re, subprocess
+          app = pathlib.Path(os.environ["APP"])
+          with (app / "Info.plist").open("rb") as f:
+              info = plistlib.load(f)
+          binary = app / info["CFBundleExecutable"]
+          output = subprocess.check_output(["xcrun", "otool", "-L", str(binary)], text=True)
+          for line in output.splitlines()[1:]:
+              match = re.match(r"\s*@rpath/(\S+\.framework/\S+)\s", line)
+              if match:
+                  required = app / "Frameworks" / match.group(1)
+                  if not required.is_file():
+                      raise SystemExit(f"Missing embedded framework: {required}")
+          assert "processing" in info.get("UIBackgroundModes", []), "Missing BG processing mode"
+          assert "com.leshko.freetube.resume-downloads" in info.get("BGTaskSchedulerPermittedIdentifiers", [])
+          PY
+
+      - name: Create IPA
+        run: |
+          set -euo pipefail
+          mkdir -p Payload
+          ditto "$APP" Payload/FreeTube.app
+          ditto -c -k --keepParent Payload FreeTube.ipa
+          unzip -tq FreeTube.ipa
+          shasum -a 256 FreeTube.ipa | tee diagnostics/FreeTube.ipa.sha256
+          # This is unsigned. Sign the app and any nested frameworks with your sideload tool.
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: FreeTube-IPA
+          path: FreeTube.ipa
+          if-no-files-found: error
+
+      - name: Upload diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: FreeTube-Diagnostics
+          path: diagnostics/
+          if-no-files-found: ignore
+
+      - name: Upload app debug symbols
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: FreeTube-dSYM
+          path: build/Build/Products/Release-iphoneos/FreeTube.app.dSYM
+          if-no-files-found: warn

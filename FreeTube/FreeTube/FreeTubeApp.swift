@@ -14,16 +14,34 @@ import SwiftData
 @main
 @available(iOS 17.0, *)
 struct FreeTubeApp: App {
-    @State private var appEnvironment = AppEnvironment()
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @State private var appEnvironment = AppEnvironment.shared
+    @State private var showStorageWarning = false
 
     var body: some Scene {
         WindowGroup {
-            RootView()
-                .environment(appEnvironment.playerStateManager)
-                .modelContainer(PersistenceController.sharedContainer)
-                // Dark-only appearance app-wide. No user-facing toggle — the player chrome,
-                // mini-player bar, and full-screen content are all designed for dark.
-                .preferredColorScheme(.dark)
+            Group {
+                if let container = PersistenceController.sharedContainer {
+                    RootView()
+                        .environment(appEnvironment.playerStateManager)
+                        .modelContainer(container)
+                        .onAppear {
+                            showStorageWarning = PersistenceController.isTemporary
+                        }
+                        .alert("Temporary local storage", isPresented: $showStorageWarning) {
+                            Button("OK", role: .cancel) {}
+                        } message: {
+                            Text("The saved database could not be opened. Existing data has not been deleted. New history and favorites will not persist until the database can be opened.")
+                        }
+                } else {
+                    ContentUnavailableView(
+                        "Local storage unavailable",
+                        systemImage: "externaldrive.badge.exclamationmark",
+                        description: Text("FreeTube could not open local storage. Your existing database has not been deleted. Restart the app and check available storage.")
+                    )
+                }
+            }
+            .preferredColorScheme(.dark)
         }
         // Menu-bar items + keyboard shortcuts. Only meaningful on Mac (via "Designed for
         // iPad on Mac" — Catalyst would also pick them up if we ever enable it), but

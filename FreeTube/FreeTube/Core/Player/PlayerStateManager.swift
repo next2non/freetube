@@ -89,7 +89,9 @@ final class PlayerStateManager {
         // speed menu writes, and `AVPlayer.play()` resumes at this rate (not the transient `rate`).
         // Setting it *before* installObservers keeps the KVO from firing back and re-saving the
         // same value during launch.
-        player.defaultRate = Float(preferences.playbackRate)
+        let savedRate = preferences.playbackRate
+        player.defaultRate = savedRate.isFinite && savedRate > 0 && savedRate <= 4
+            ? Float(savedRate) : 1
         installObservers()
     }
 
@@ -233,7 +235,7 @@ final class PlayerStateManager {
         let channelName = video.channelName
         let thumbnailURL = video.thumbnailURL
         Task {
-            await PersistenceWriter.shared.upsertWatchHistory(
+            await PersistenceWriter.shared?.upsertWatchHistory(
                 videoID: videoID,
                 title: title,
                 channelName: channelName,

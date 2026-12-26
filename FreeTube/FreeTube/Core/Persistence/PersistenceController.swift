@@ -8,7 +8,10 @@ import OSLog
 enum PersistenceController {
     static let log = AppLog(subsystem: "com.leshko.freetube", category: "Persistence")
 
-    static let sharedContainer: ModelContainer = {
+    static var sharedContainer: ModelContainer? { startup.container }
+    static var isTemporary: Bool { startup.isTemporary }
+
+    private static let startup: (container: ModelContainer?, isTemporary: Bool) = {
         // Downloads moved to file-system + xattr storage (`DownloadsStore`) — no `DownloadedVideo`
         // model registered here anymore. Existing installs with stale `DownloadedVideo` tables in
         // the on-disk SQLite store are left untouched; SwiftData ignores tables for models that
@@ -21,10 +24,18 @@ enum PersistenceController {
         ])
         let config = ModelConfiguration(schema: schema)
         do {
-            return try ModelContainer(for: schema, configurations: [config])
+            return (try ModelContainer(for: schema, configurations: [config]), false)
         } catch {
             log.fault("Failed to construct ModelContainer: \(String(describing: error), privacy: .public)")
-            fatalError("Unable to create ModelContainer: \(error)")
+            // Preserve the original SQLite store. A memory-only recovery lets
+            // the user open the app and test playback without erasing their data.
+            let temporary = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+            do {
+                return (try ModelContainer(for: schema, configurations: [temporary]), true)
+            } catch {
+                log.fault("Temporary ModelContainer creation failed: \(String(describing: error), privacy: .public)")
+                return (nil, false)
+            }
         }
     }()
 }

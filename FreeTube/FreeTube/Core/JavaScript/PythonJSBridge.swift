@@ -61,6 +61,20 @@ nonisolated enum PythonJSBridge {
         log.info("PythonJSBridge installed (eval_js + yt_dlp_ejs shim + deno stub + Popen ext)")
     }
 
+    /// Verify the callback passes an entire script, not just its first character.
+    /// This tests the actual Python↔Swift↔JavaScriptCore round trip without network access.
+    static func verifyCallback() throws {
+        let builtins = try Python.attemptImport("builtins")
+        let result = try builtins.eval_js.throwing.dynamicallyCall(
+            withArguments: ["console.log('freetube-bridge-ok');"]
+        )
+        guard String(result) == "freetube-bridge-ok" else {
+            throw NSError(domain: "FreeTube.JSBridge", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "The JavaScript engine self-test failed."])
+        }
+        log.info("JS bridge callback self-test passed")
+    }
+
     // MARK: - 1. eval_js builtin
 
     /// Installs `builtins.eval_js(code: str) -> str`.
@@ -71,8 +85,8 @@ nonisolated enum PythonJSBridge {
     /// modification. `JSContext` doesn't ship a `console` global, so the prologue defines
     /// one inside the evaluation scope.
     private static func installEvalJSBuiltin() {
-        let evalJS = PythonFunction { (args: PythonObject) -> PythonConvertible in
-            guard let code = String(args[0]) else {
+        let evalJS = PythonFunction { (args: [PythonObject]) -> PythonConvertible in
+            guard args.count == 1, let code = String(args[0]) else {
                 let builtins = Python.import("builtins")
                 let err = builtins.TypeError("eval_js: first argument must be a string")
                 throw PythonError.exception(err, traceback: nil)

@@ -88,6 +88,7 @@ struct RemoteFormat: Identifiable, Sendable, Hashable {
             }
             return "\(height)p"
         }
+        if protocolKind == .hls { return "HLS (auto)" }
         return ext.uppercased()
     }
 
@@ -113,4 +114,74 @@ struct RemoteSubtitle: Identifiable, Sendable, Hashable {
     let langName: String?
     let url: URL?
     let ext: String
+}
+
+
+// MARK: - Native YouTube link metadata
+
+extension RemoteMedia {
+    /// Accept only actual YouTube video URLs, not arbitrary hosts with a matching query.
+    static func youtubeVideoID(from url: URL) -> String? {
+        guard let host = url.host?.lowercased(), ["https", "http"].contains(url.scheme?.lowercased() ?? "") else { return nil }
+        let parts = url.pathComponents.filter { $0 != "/" }
+        let id: String?
+        if host == "youtu.be" {
+            id = parts.first
+        } else if ["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"].contains(host) {
+            if parts == ["watch"] {
+                id = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "v" })?.value
+            } else if parts.count == 2, ["shorts", "live", "embed"].contains(parts[0]) {
+                id = parts[1]
+            } else { return nil }
+        } else { return nil }
+        guard let id, id.range(of: "^[A-Za-z0-9_-]{11}$", options: .regularExpression) != nil else { return nil }
+        return id
+    }
+
+    /// Map only actual URLs and tracks from the native source; no invented quality or title.
+    static func fromNative(info: VideoInfo, formats: [VideoFormat], webpageURL: URL) -> RemoteMedia? {
+        let video = info.video
+        guard !video.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        var result: [RemoteFormat] = []
+        for format in formats {
+            guard let url = format.url, url.scheme?.lowercased() == "https", url.host != nil else { continue }
+            let mime = format.mimeType.lowercased()
+            guard mime.contains("mp4") else { continue }
+            let hasVideo = format.containsBothTracks || format.isVideoOnly
+            let hasAudio = format.containsBothTracks || format.isAudioOnly
+            guard hasVideo || hasAudio else { continue }
+            let codecString = mime.components(separatedBy: "codecs=").dropFirst().first ?? ""
+            let codecs = codecString.components(separatedBy: ",").map {
+                $0.trimmingCharacters(in: CharacterSet(charactersIn: " \""))
+            }
+            let videoCodec = codecs.first { $0.hasPrefix("avc") || $0.hasPrefix("hev") || $0.hasPrefix("hvc") || $0.hasPrefix("av01") || $0.hasPrefix("vp") }
+            let audioCodec = codecs.first { $0.hasPrefix("mp4a") || $0.hasPrefix("aac") || $0.hasPrefix("opus") }
+            let bitrate = format.bitrate.map { Double($0) / 1000 }
+            result.append(RemoteFormat(
+                id: format.id, url: url, ext: hasVideo ? "mp4" : "m4a",
+                width: format.width, height: format.height, fps: nil,
+                vcodec: hasVideo ? (videoCodec ?? "unknown") : nil,
+                acodec: hasAudio ? (audioCodec ?? "unknown") : nil,
+                vbr: hasVideo ? bitrate : nil, abr: format.isAudioOnly ? bitrate : nil,
+                filesize: nil, protocolKind: .https, rawProtocol: "https",
+                userAgent: format.userAgent ?? info.mediaUserAgent, manifestURL: nil
+            ))
+        }
+        if let hls = info.streamingURL, hls.scheme?.lowercased() == "https", hls.host != nil {
+            result.append(RemoteFormat(
+                id: "native-hls", url: hls, ext: "mp4", width: nil, height: nil, fps: nil,
+                vcodec: "unknown", acodec: "unknown", vbr: nil, abr: nil, filesize: nil,
+                protocolKind: .hls, rawProtocol: "m3u8", userAgent: info.mediaUserAgent, manifestURL: hls
+            ))
+        }
+        // A YouTube video preview must have a usable video track and a usable audio option.
+        guard result.contains(where: \.hasVideo), result.contains(where: \.hasAudio) else { return nil }
+        return RemoteMedia(
+            id: video.id, webpageURL: webpageURL, title: video.title,
+            uploader: video.channelName.isEmpty ? nil : video.channelName,
+            thumbnailURL: video.thumbnailURL, duration: video.duration.map { Double($0) },
+            isLive: video.isLive, formats: result, subtitles: [],
+            descriptionText: info.descriptionText, extractor: "YouTube (native)"
+        )
+    }
 }

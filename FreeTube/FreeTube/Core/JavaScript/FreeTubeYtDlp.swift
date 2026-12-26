@@ -60,6 +60,7 @@ public nonisolated func freetube_yt_dlp(
     // and class redefinition is harmless on repeat.
     bridgeLog.info("YtDlp ready, installing JS bridge before download")
     PythonJSBridge.install()
+    try PythonJSBridge.verifyCallback()
 
     // Step 3: configure options exactly as the package's `yt_dlp(...)` does, plus our
     // synthetic `js_runtimes` entry that registers our fake deno path with yt-dlp's
@@ -113,6 +114,7 @@ public nonisolated func freetube_yt_dlp_extract_info(url: String) async throws -
     let ytdlp = try await YtDlp()
     bridgeLog.info("extract_info: YtDlp ready, installing JS bridge before extract_info")
     PythonJSBridge.install()
+    try PythonJSBridge.verifyCallback()
     bridgeLog.info("extract_info: JS bridge install complete; configuring ydl_opts")
 
     // Avoid the PythonKit Swift logging callback in the probe and avoid retaining
@@ -134,7 +136,7 @@ public nonisolated func freetube_yt_dlp_extract_info(url: String) async throws -
     // Its required shape is extractor -> argument -> list of values, not an array of
     // CLI strings. Keep the default supported player clients and format filters.
     let (opts, _) = try ytdlp.parseOptions(args: [
-        "--ignore-config", "--no-playlist", "--no-check-certificates",
+        "--ignore-config", "--no-playlist", "--no-ignore-errors", "--no-check-certificates",
         "--socket-timeout", "20", "--quiet", "--ffmpeg-location", "/dev/null/no-ffmpeg",
         url
     ])
@@ -148,14 +150,22 @@ public nonisolated func freetube_yt_dlp_extract_info(url: String) async throws -
     // empirically: build 14 stderr-redirect log captured `Popen.communicate` for ffmpeg
     // as the last entry before the 4+ minute spin.
     opts["ffmpeg_location"] = PythonObject("/dev/null/no-ffmpeg")
+    opts["ignoreerrors"] = PythonObject(false)
+    opts["extract_flat"] = PythonObject(false)
 
     bridgeLog.info("extract_info: importing yt_dlp module via Python.attemptImport")
     let yt_dlp_module = try Python.attemptImport("yt_dlp")
-    bridgeLog.info("extract_info: yt_dlp imported, instantiating YoutubeDL (verbose, stderr→file)")
+    bridgeLog.info("extract_info: yt_dlp imported, instantiating YoutubeDL")
     let ydl = try yt_dlp_module.YoutubeDL.throwing.dynamicallyCall(withArguments: [opts])
     bridgeLog.info("extract_info: YoutubeDL instantiated, calling extract_info(url, download=False)")
 
-    let result = try ydl.extract_info.throwing.dynamicallyCall(withArguments: [url, false])
+    let result = try ydl.extract_info.throwing.dynamicallyCall(
+        withKeywordArguments: ["": url, "download": false, "process": true]
+    )
+    guard result != Python.None else {
+        throw NSError(domain: "FreeTube.Extractor", code: 1,
+                      userInfo: [NSLocalizedDescriptionKey: "The extractor returned no video information."])
+    }
     bridgeLog.info("extract_info: extract_info call returned, handing back to caller")
     return result
 }

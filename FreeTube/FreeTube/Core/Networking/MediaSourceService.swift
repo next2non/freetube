@@ -22,7 +22,7 @@ final class MediaSourceService {
             let info = try await video.fetchInfoWithFormats(id: videoID)
             source = MediaSource(info: info.info, formats: info.formats)
         case .extractor:
-            let media = try await YtDlpInfoService().probe(url: "https://www.youtube.com/watch?v=\(videoID)")
+            let media = try await YtDlpInfoService().probeExtractor(url: "https://www.youtube.com/watch?v=\(videoID)")
             source = MediaSource(media: media)
         }
         log.info("tier=\(tier.rawValue, privacy: .public) combined=\(source.streams.filter { $0.kind == .combined }.count, privacy: .public) hls=\(source.streams.filter { $0.kind == .hls }.count, privacy: .public) video=\(source.streams.filter { $0.kind == .video }.count, privacy: .public) audio=\(source.audio.count, privacy: .public)")

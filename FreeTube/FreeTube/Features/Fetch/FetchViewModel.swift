@@ -214,7 +214,7 @@ final class FetchViewModel {
         let bestProgressive = progressive.max(by: Self.videoRank)
         let bestAudioOnly = audioOnly.max { ($0.abr ?? 0) < ($1.abr ?? 0) }
 
-        if let v = bestVideoOnly {
+        if let v = bestVideoOnly, bestAudioOnly != nil || bestProgressive == nil {
             selectedVideoFormat = v
             selectedAudioFormat = bestAudioOnly
         } else if let p = bestProgressive {
@@ -237,7 +237,7 @@ final class FetchViewModel {
         if let codec = selectedVideoFormat?.vcodec?.lowercased() {
             let isAppleFriendly = codec.hasPrefix("avc") || codec.contains("h264")
                 || codec.hasPrefix("hev") || codec.hasPrefix("hvc") || codec.contains("hevc") || codec.contains("h265")
-            convertVideoToH264 = !isAppleFriendly
+            convertVideoToH264 = codec != "unknown" && !isAppleFriendly
         } else {
             convertVideoToH264 = false
         }
@@ -284,6 +284,7 @@ final class FetchViewModel {
     /// as `PythonError.exception(_:)`; the embedded Python traceback is too verbose for the
     /// UI, so we strip to the last line.
     private static func userFacingMessage(for error: Error) -> String {
+        if let message = (error as? LocalizedError)?.errorDescription { return message }
         let raw = String(describing: error)
         // Common pattern: "PythonError.exception(<text>)" with text containing "ERROR: ..."
         if let range = raw.range(of: "ERROR:") {

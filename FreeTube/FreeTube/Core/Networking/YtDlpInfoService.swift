@@ -17,14 +17,45 @@ import PythonKit
 final class YtDlpInfoService: Sendable {
     private let log = AppLog(subsystem: "com.leshko.freetube", category: "YtDlpInfoService")
 
+    /// The Links tab has a second independent metadata source for YouTube URLs.
+    /// Keep it separate from probeExtractor so the player's extractor tier cannot recurse.
     func probe(url: String) async throws -> RemoteMedia {
+        do {
+            return try await probeExtractor(url: url)
+        } catch {
+            try Task.checkCancellation()
+            guard let page = URL(string: url), let id = RemoteMedia.youtubeVideoID(from: page) else { throw error }
+            log.info("[probe] extractor failed; trying native YouTube metadata")
+            let service = VideoService()
+            if let decoded = try? await service.fetchInfoWithFormats(id: id),
+               let media = RemoteMedia.fromNative(info: decoded.info, formats: decoded.formats, webpageURL: page) {
+                return media
+            }
+            try Task.checkCancellation()
+            if let info = try? await service.fetchInfo(id: id),
+               let media = RemoteMedia.fromNative(info: info, formats: info.formats, webpageURL: page) {
+                return media
+            }
+            throw error
+        }
+    }
+
+    func probeExtractor(url: String) async throws -> RemoteMedia {
         log.info("[probe] start")
         let startedAt = Date()
         do {
             log.info("[probe] calling PythonRunner.runIsolated…")
             let media = try await PythonRunner.shared.runIsolated { [log] () -> RemoteMedia in
                 log.info("[probe] inside runIsolated; calling freetube_yt_dlp_extract_info")
-                let info = try await freetube_yt_dlp_extract_info(url: url)
+                let info: PythonObject
+                do {
+                    info = try await freetube_yt_dlp_extract_info(url: url)
+                } catch {
+                    // Python exceptions may retain Python objects. Classify them on the
+                    // pinned Python thread and only return a Swift error to the UI.
+                    throw ProbeFailure.classify(error)
+                }
+                guard info != Python.None else { throw ProbeFailure.noMedia }
                 log.info("[probe] freetube_yt_dlp_extract_info returned; converting to RemoteMedia")
                 // For playlists yt-dlp returns `_type=playlist` with an `entries` array.
                 // v1 treats playlists as "pick the first entry" because the UI doesn't render
@@ -39,11 +70,11 @@ final class YtDlpInfoService: Sendable {
                 let target: PythonObject = {
                     let typeStr = info.checking["_type"].flatMap(String.init) ?? ""
                     if typeStr == "playlist", let entries = info.checking["entries"] {
-                        if let first = Array(entries).first { return first }
+                        if entries != Python.None, let first = Array(entries).first(where: { $0 != Python.None }) { return first }
                     }
                     return info
                 }()
-                let result = Self.convert(info: target, originalURL: url)
+                let result = try Self.convert(info: target, originalURL: url)
                 log.info("[probe] conversion done: title=\"\(result.title, privacy: .public)\" formats=\(result.formats.count, privacy: .public)")
                 return result
             }
@@ -65,9 +96,11 @@ final class YtDlpInfoService: Sendable {
     /// fatal-errors on missing keys, and yt-dlp's response shape varies wildly by extractor
     /// (a SoundCloud track has no `channel`; a generic image has no `formats`). A single
     /// missing key would crash the whole probe.
-    private static func convert(info: PythonObject, originalURL: String) -> RemoteMedia {
-        let id = info.checking["id"].flatMap(String.init) ?? UUID().uuidString
-        let title = info.checking["title"].flatMap(String.init) ?? "(no title)"
+    private nonisolated static func convert(info: PythonObject, originalURL: String) throws -> RemoteMedia {
+        guard info != Python.None, Bool(Python.isinstance(info, Python.dict)) == true,
+              let id = info.checking["id"].flatMap(String.init), !id.isEmpty,
+              let title = info.checking["title"].flatMap(String.init),
+              !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ProbeFailure.noMedia }
         let uploader: String = {
             if let u = info.checking["uploader"].flatMap(String.init), !u.isEmpty { return u }
             if let u = info.checking["channel"].flatMap(String.init), !u.isEmpty { return u }
@@ -84,16 +117,19 @@ final class YtDlpInfoService: Sendable {
 
         let baseAgent = info.checking["http_headers"]?.checking["User-Agent"].flatMap(String.init)
         let formatsRaw: [PythonObject] = {
-            guard let raw = info.checking["formats"] else { return [] }
+            guard let raw = info.checking["formats"], raw != Python.None else { return [info] }
+            guard Bool(Python.isinstance(raw, Python.list)) == true else { return [] }
             return Array(raw)
         }()
         var formats: [RemoteFormat] = []
         formats.reserveCapacity(formatsRaw.count)
         for fmt in formatsRaw {
-            if let parsed = parseFormat(fmt, defaultAgent: baseAgent) {
+            if fmt != Python.None, Bool(Python.isinstance(fmt, Python.dict)) == true,
+               let parsed = parseFormat(fmt, defaultAgent: baseAgent) {
                 formats.append(parsed)
             }
         }
+        guard !formats.isEmpty else { throw ProbeFailure.noMedia }
         // Stable sort: video formats by height ascending, audio formats by bitrate ascending,
         // unsupported at the bottom. UI flips this to descending for display.
         formats.sort { lhs, rhs in
@@ -126,11 +162,14 @@ final class YtDlpInfoService: Sendable {
         )
     }
 
-    private static func parseFormat(_ fmt: PythonObject, defaultAgent: String?) -> RemoteFormat? {
+    private nonisolated static func parseFormat(_ fmt: PythonObject, defaultAgent: String?) -> RemoteFormat? {
         let id = fmt.checking["format_id"].flatMap(String.init) ?? ""
         guard !id.isEmpty else { return nil }
 
         let urlStr = fmt.checking["url"].flatMap(String.init) ?? ""
+        guard let url = URL(string: urlStr),
+              ["https", "http"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else { return nil }
+        if fmt.checking["has_drm"].flatMap(Bool.init) == true { return nil }
         let ext = fmt.checking["ext"].flatMap(String.init) ?? ""
 
         // yt-dlp uses the literal string "none" for absent codecs (audio-only formats have
@@ -166,9 +205,10 @@ final class YtDlpInfoService: Sendable {
             protocolKind = .unsupported
         }
 
+        guard protocolKind != .unsupported, vcodec != nil || acodec != nil else { return nil }
         return RemoteFormat(
             id: id,
-            url: URL(string: urlStr),
+            url: url,
             ext: ext,
             width: widthRaw > 0 ? widthRaw : nil,
             height: heightRaw > 0 ? heightRaw : nil,
@@ -183,5 +223,33 @@ final class YtDlpInfoService: Sendable {
             userAgent: fmt.checking["http_headers"]?.checking["User-Agent"].flatMap(String.init) ?? defaultAgent,
             manifestURL: fmt.checking["manifest_url"].flatMap(String.init).flatMap(URL.init(string:))
         )
+    }
+}
+
+
+// Safe error categories: do not forward Python tracebacks that may contain signed URLs.
+private nonisolated enum ProbeFailure: String, LocalizedError, Sendable {
+    case noMedia, accessDenied, network, engine, extractor
+
+    var errorDescription: String? {
+        switch self {
+        case .noMedia: return "No usable video or audio formats were returned."
+        case .accessDenied: return "The source did not permit access to this media. Check whether it is available in your browser."
+        case .network: return "The media request failed. Check your connection and try again."
+        case .engine: return "The embedded media engine could not initialize or run its JavaScript callback."
+        case .extractor: return "The media extractor could not read this link."
+        }
+    }
+
+    static func classify(_ error: Error) -> Self {
+        let message = (String(describing: error) + " " + error.localizedDescription).lowercased()
+        if message.contains("sign in") || message.contains("403") || message.contains("login required") ||
+            message.contains("private video") || message.contains("unavailable") { return .accessDenied }
+        if message.contains("timeout") || message.contains("timed out") || message.contains("429") ||
+            message.contains("network") || message.contains("certificate") { return .network }
+        if message.contains("importerror") || message.contains("modulenotfound") || message.contains("jsbridge") ||
+            message.contains("self-test") || message.contains("python version") { return .engine }
+        if message.contains("no video information") || message.contains("no video formats") { return .noMedia }
+        return .extractor
     }
 }

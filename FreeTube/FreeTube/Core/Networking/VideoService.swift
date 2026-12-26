@@ -32,11 +32,11 @@ final class VideoService: VideoServicing {
         // if the user taps a video immediately on launch; ensureVisitorData no-ops when one's already set.
         await client.ensureVisitorData()
         do {
-            let response = try await VideoInfosResponse.sendThrowingRequest(
+            let response = try await DirectVideoInfosResponse.sendThrowingRequest(
                 youtubeModel: client.model,
                 data: [.query: id]
             )
-            let info = Self.videoInfo(from: response, id: id, recommended: [], userAgent: Self.userAgent(client.model.getHeaders(forType: .videoInfos)))
+            let info = Self.videoInfo(from: response.info, id: id, recommended: [], userAgent: Self.userAgent(client.model.getHeaders(forType: .videoInfos)))
             log.info("fetchInfo[IOS] ok id=\(id, privacy: .public) hls=\(info.streamingURL != nil, privacy: .public) formats=\(info.formats.count, privacy: .public)")
             return info
         } catch {
@@ -50,11 +50,11 @@ final class VideoService: VideoServicing {
         log.info("fetchInfo[TVHTML5] start id=\(id, privacy: .public)")
         await client.ensureVisitorData()
         do {
-            let response = try await VideoInfosResponse.sendThrowingRequest(
+            let response = try await DirectVideoInfosResponse.sendThrowingRequest(
                 youtubeModel: client.tvHtmlModel,
                 data: [.query: id]
             )
-            let info = Self.videoInfo(from: response, id: id, recommended: [], userAgent: Self.userAgent(client.tvHtmlModel.getHeaders(forType: .videoInfos)))
+            let info = Self.videoInfo(from: response.info, id: id, recommended: [], userAgent: Self.userAgent(client.tvHtmlModel.getHeaders(forType: .videoInfos)))
             log.info("fetchInfo[TVHTML5] ok id=\(id, privacy: .public) hls=\(info.streamingURL != nil, privacy: .public) formats=\(info.formats.count, privacy: .public)")
             return info
         } catch {
@@ -64,6 +64,7 @@ final class VideoService: VideoServicing {
     }
 
     func fetchInfoWithFormats(id: String) async throws -> VideoInfoWithFormats {
+        Self.prepareDecodedPlayerCache()
         log.info("Fetching video info+formats \(id, privacy: .public)")
         do {
             let response = try await VideoInfosWithDownloadFormatsResponse.sendThrowingRequest(
@@ -120,6 +121,19 @@ final class VideoService: VideoServicing {
         }
     }
 
+    /// Older builds cached only a JavaScript snippet, whereas the pinned decoder
+    /// expects the complete player script. Clear that old cache once after upgrading.
+    private static func prepareDecodedPlayerCache() {
+        let key = "com.leshko.freetube.youtubekit-player-cache-v2"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        do {
+            try VideoInfosWithDownloadFormatsResponse.removePlayersCache()
+            UserDefaults.standard.set(true, forKey: key)
+        } catch {
+            // A cache folder may be absent on a fresh install. Continue with extraction.
+        }
+    }
+
     // MARK: - Cookie hygiene
 
     /// Unavailable or login-required media does not establish that the account's current
@@ -171,5 +185,19 @@ final class VideoService: VideoServicing {
             mediaUserAgent: userAgent,
             formats: formats
         )
+    }
+}
+
+
+// The pinned YouTubeKit update changed VideoInfosResponse itself to decode HTML using
+// the same endpoint as VideoInfosWithDownloadFormatsResponse. Preserve the lightweight
+// JSON response for the existing fast paths; only the decoded tier uses the HTML parser.
+private nonisolated struct DirectVideoInfosResponse: YouTubeResponse {
+    static let headersType: HeaderTypes = .videoInfos
+    static let parametersValidationList: ValidationList = [.query: .videoIdValidator, .visitorData: .existenceValidator]
+    let info: VideoInfosResponse
+
+    static func decodeJSON(json: JSON) throws -> Self {
+        Self(info: try VideoInfosResponse.decodeJSON(json: json))
     }
 }

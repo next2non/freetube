@@ -57,6 +57,9 @@ jobs:
           from pathlib import Path
           pins = {p["identity"]: p["state"].get("version", "") for p in
                   json.loads(Path("diagnostics/Package.resolved").read_text())["pins"]}
+          resolved = {p["identity"]: p["state"] for p in
+                      json.loads(Path("diagnostics/Package.resolved").read_text())["pins"]}
+          assert resolved["youtubekit"]["revision"] == "4c29213ec5c7b9cefd57eb8bfdf3e3b441bd6cac", resolved["youtubekit"]
           assert pins.get("lnpopupui") == "4.0.6", pins
           assert tuple(map(int, pins["lnpopupcontroller"].split("."))) >= (4, 6, 6), pins
           print("Resolved iOS 27 popup dependency versions:", pins["lnpopupui"], pins["lnpopupcontroller"])

@@ -12,9 +12,9 @@ struct UserPreferences {
         get { defaults.object(forKey: "preferredQuality") as? String ?? VideoQuality.p360.rawValue }
         nonmutating set { defaults.set(newValue, forKey: "preferredQuality") }
     }
-    var alwaysDownloadBeforePlayback: Bool {
-        get { defaults.object(forKey: "alwaysDownloadBeforePlayback") as? Bool ?? false }
-        nonmutating set { defaults.set(newValue, forKey: "alwaysDownloadBeforePlayback") }
+    var downloadIfStreamingFails: Bool {
+        get { defaults.object(forKey: "downloadIfStreamingFails") as? Bool ?? true }
+        nonmutating set { defaults.set(newValue, forKey: "downloadIfStreamingFails") }
     }
     /// When `true`, downloads (and playback-time fetches, since those use the same path) are
     /// allowed to run over cellular. Default is `true` — permissive — so a fresh install

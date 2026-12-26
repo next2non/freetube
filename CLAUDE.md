@@ -161,62 +161,15 @@ If a feature seems to need data without a clear mapping above, stop and ask befo
 
 ## 7. Playback pipeline (critical)
 
-This is what the codebase actually does today, not the original v1 design. The flow has three independent tiers — playback starts from whichever tier first succeeds.
+The stream-first architecture is shared by playback and downloads through `MediaSourceService`.
 
-### Tier 1 — yt-dlp download (`DownloadManager.runYoutubeDLDownload`)
+1. Use a valid existing offline file when available.
+2. Resolve native HLS and progressive MP4 from YouTubeKit, then alternate and decoded-format responses, then yt-dlp. Preserve the distinction between `defaultFormats` (combined) and `adaptiveFormats` (isolated tracks); they decode to the same SDK type. Carry the source's User-Agent in memory to `AVURLAsset`.
+3. Try compatible remote HLS or combined formats, then attempt a remote AVFoundation composition of separate MP4 tracks. Wait for player item readiness and advance to the next format if the current item fails. Some remote compositions are unsupported.
+4. If every stream fails and **Download if streaming fails** is on, download the video and play the validated file. Live streams never trigger an automatic offline download. Explicit downloads remain available from the video menu.
+5. Downloads resolve the same sources, use a temporary staging directory and validate playable audio/video tracks before publishing a completed file. If direct media is unavailable, try separate tracks with Swift-side FFmpeg mux, HLS, or the embedded yt-dlp downloader. No partial file may appear as a completed download.
 
-1. User taps a video. `PlayerStateManager.resolveAndPlay` calls `DownloadManager.ensureDownloaded(video:quality:priority:)`.
-2. **Cache check first.** `localFile(for:)` returns immediately if the mp4 already exists in `Documents/Downloads/<videoID>.mp4`.
-3. **Network gate.** `waitForAllowedNetwork()` blocks the call until the user-allowed network is up (Wi-Fi if `wifiOnlyDownloads` is set).
-4. **Submit to PythonRunner** with priority `.high` (`.userInitiated`) for play taps, `.low` (`.background`) for prefetch / Download All.
-5. yt-dlp is invoked with a hard-coded set of player clients (`player_client=tv_simply,tv_embedded,web_creator,mweb,web_safari,ios,android_vr;formats=missing_pot`) to maximise chances of getting a non-cipher format.
-6. **Critical: `--ffmpeg-location /dev/null/no-ffmpeg` is forced**, so yt-dlp's Python-side ffmpeg merger never runs. yt-dlp's `subprocess.Popen` against ffmpeg reliably hangs Python in `Popen.communicate` on iOS. We mux ourselves in Swift afterwards (`muxToDestination` → `FFmpegRunner.shared.run`). See §15 on the workaround.
-7. **JS bridge installed before download**: `freetube_yt_dlp` (our forked entry point in `Core/JavaScript/FreeTubeYtDlp.swift`) splices `PythonJSBridge.install()` between YoutubeDL-iOS's `injectFakePopen` and `ydl.download`. This wires `JavaScriptCore` as the `deno` runtime for yt-dlp's EJS-based N/SIG challenge solver — formats that previously hit `n challenge solving failed` now resolve in-process. Full architecture in §15.11.
-8. If yt-dlp produces output, optionally mux video+audio and persist as `DownloadedVideo` row.
-
-### Tier 2 — YouTubeKit fallback (`DownloadManager.runYouTubeKitFallback`)
-
-Reached when tier 1 returns no file (PoT-locked content, n-cipher failures, 403s on signed URLs).
-
-1. `fetchFallbackFormats(videoID:)` walks two sub-tiers:
-   - `VideoService.fetchInfoViaTVHTML5(id:)` — `TVHTML5_SIMPLY_EMBEDDED_PLAYER` client returns URLs not stamped with PoT. Wins for most non-locked content.
-   - If TVHTML5 returns zero usable URLs (cipher-protected), `VideoService.fetchInfoWithFormats(id:)` triggers YouTubeKit's player.js scrape. This is increasingly fragile — YouTube has been breaking the `n` decoder regex and we frequently see `"Could not get n-parameter function."` here.
-2. **Strategy 1 — progressive** (`pickBestProgressive`): pick itag 18 or similar with `containsBothTracks`. Download as single mp4 via `URLSession.bytes(for:)`. No mux needed.
-3. **Strategy 2 — adaptive**: `pickBestVideoOnly` + `pickBestAudioOnly`, download both, mux with in-process `FFmpegRunner` using `ffmpeg -c copy -movflags +faststart`.
-4. If neither strategy finds usable formats, throw `streamExtractionFailed` — tier 1 + 2 fail and we hand off to tier 3.
-
-### Tier 3 — streaming-only fallback (`PlayerStateManager.resolveStreamingURL`)
-
-Reached when `ensureDownloaded` throws. **Produces no local file** — AVPlayer streams a remote URL directly.
-
-Walks four sub-tiers, returns first hit:
-1. iOS-client HLS master playlist URL (from `VideoService.fetchInfo`)
-2. iOS-client progressive MP4 URL (highest format with `containsBothTracks` within `preferredQuality.heightCap`)
-3. TVHTML5-client HLS
-4. TVHTML5-client progressive MP4
-
-If all four miss, `loadState = .failed` and the user sees an error toast.
-
-### Trade-offs
-
-| | Tier 1 (yt-dlp) | Tier 2 (YouTubeKit) | Tier 3 (streaming) |
-|---|---|---|---|
-| Produces file | Yes | Yes | No |
-| Persists to `DownloadedVideo` | Yes | Yes | No |
-| Offline playback | Yes | Yes | No |
-| Works for PoT-locked content | No | No | Often yes (HLS) |
-| Latency (cold) | ~3–10s | ~2–5s | ~1–2s |
-
-### Shape
-
-```swift
-enum PlaybackSource {
-    case direct(URL)
-    case localFile(URL)
-}
-```
-
-`AVQueuePlayer` accepts both cases identically — the layer above doesn't branch on it.
+The pinned Python 3.10 engine supports yt-dlp 2026.10.21 with EJS 0.8.0. Later releases require Python >=3.11; December 2026 yt-dlp also requires EJS 0.9.0. Do not substitute the latest asset until the embedded runtime and solver are upgraded and tested together.
 
 ---
 
@@ -260,11 +213,9 @@ enum PlaybackSource {
 - Files go to `Documents/Downloads/<videoID>.mp4` and are tracked in SwiftData as `DownloadedVideo`.
 - Visible in the Downloads screen, playable offline.
 
-### Playback-side download (the implicit case)
+### Playback-side download (fallback only)
 
-- Same `ensureDownloaded` call, priority `.userInitiated`, fired by `PlayerStateManager.resolveAndPlay` whenever a user taps Play.
-- This is why every successful playback also produces an offline file — the player's "fetch" *is* a download. Quirk of the architecture, intentional, makes the Downloads tab self-populate as the user watches.
-- Next-up prefetch: `prefetchNextUpcoming()` fires `ensureDownloaded` for the next queue item at `.background` priority. Just one — we don't chain a long preload that would block user taps behind the `PythonRunner` queue.
+Playback tries streaming first. When **Download if streaming fails** is enabled, a failed stream resolution may call `ensureDownloaded` with `.userInitiated` priority. Existing local files are reused. No automatic prefetch downloads in stream-first mode.
 
 ### PythonRunner priority queue
 

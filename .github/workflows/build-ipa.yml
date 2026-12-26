@@ -34,6 +34,16 @@ jobs:
           } | tee diagnostics/toolchain.txt
           xcodebuild -version | grep -E '^Xcode 27([.]|$)'
 
+      - name: Run media source regression fixtures
+        run: |
+          set -euo pipefail
+          models=FreeTube/FreeTube/Core/Models
+          xcrun swiftc -swift-version 5 \
+            "$models/Video.swift" "$models/VideoQuality.swift" "$models/VideoFormat.swift" \
+            "$models/VideoInfo.swift" "$models/RemoteMedia.swift" "$models/MediaSource.swift" \
+            tests/MediaSourceTests.swift -o /tmp/freetube-source-tests
+          /tmp/freetube-source-tests | tee diagnostics/media-source-tests.txt
+
       - name: Resolve dependencies
         run: |
           set -euo pipefail

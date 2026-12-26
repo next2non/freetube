@@ -66,6 +66,9 @@ struct RemoteFormat: Identifiable, Sendable, Hashable {
     /// yt-dlp's raw `protocol` string. Kept for diagnostics so future regressions ("yt-dlp
     /// added a new protocol we don't dispatch") are visible in logs.
     let rawProtocol: String
+    /// Request metadata supplied by the extractor, retained in memory only.
+    let userAgent: String?
+    let manifestURL: URL?
 
     var hasVideo: Bool { (vcodec ?? "").lowercased() != "none" && vcodec != nil }
     var hasAudio: Bool { (acodec ?? "").lowercased() != "none" && acodec != nil }

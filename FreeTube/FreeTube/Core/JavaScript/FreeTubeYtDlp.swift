@@ -79,7 +79,11 @@ public nonisolated func freetube_yt_dlp(
     // Step 5: actually run. yt-dlp's extractor chain will now find `deno` via our shim and
     // succeed at n-cipher solving — assuming the JS function yt-dlp extracts from player.js is
     // pure ES (no Web APIs, no `fetch`, etc.), which it is.
-    try ydl.download.throwing.dynamicallyCall(withArguments: all_urls)
+    let status = try ydl.download.throwing.dynamicallyCall(withArguments: [all_urls])
+    guard let exitCode = Int(status), exitCode == 0 else {
+        throw NSError(domain: "FreeTube.YtDlp", code: Int(status) ?? -1,
+                      userInfo: [NSLocalizedDescriptionKey: "yt-dlp did not complete the download."])
+    }
 }
 
 /// Probe variant of `freetube_yt_dlp` — runs the same five-step setup (Python init via
@@ -106,7 +110,7 @@ public nonisolated func freetube_yt_dlp_extract_info(url: String) async throws -
 
     bridgeLog.info("extract_info: about to await YtDlp() init")
     try await YtDlpRuntime.prepare()
-    _ = try await YtDlp()
+    let ytdlp = try await YtDlp()
     bridgeLog.info("extract_info: YtDlp ready, installing JS bridge before extract_info")
     PythonJSBridge.install()
     bridgeLog.info("extract_info: JS bridge install complete; configuring ydl_opts")
@@ -126,21 +130,14 @@ public nonisolated func freetube_yt_dlp_extract_info(url: String) async throws -
         sink.close()
     }
 
-    var opts = PythonObject([:] as [String: PythonObject])
-    // Verbose so we see every extractor step in the redirected stderr. Removing
-    // `quiet`/`no_warnings` overrides the defaults.
-    opts["verbose"] = false
-    opts["quiet"] = true
-    opts["no_warnings"] = true
-    opts["noplaylist"] = true
-    opts["nocheckcertificate"] = true
-    // Socket / HTTP timeout so a hung network leg throws a Python exception after ~30s
-    // instead of spinning forever. yt-dlp's default is no timeout. The user can wait
-    // 30s for an error; they cannot wait 3 minutes for the spinner.
-    opts["socket_timeout"] = 30.0
-    opts["extractor_args"] = PythonObject([
-        "youtube": ["player_client=tv_simply,tv_embedded,web_creator,mweb,web_safari,ios,android_vr", "formats=missing_pot"]
-    ] as [String: [String]])
+    // Use the library's own parser instead of hand-building extractor_args.
+    // Its required shape is extractor -> argument -> list of values, not an array of
+    // CLI strings. Keep the default supported player clients and format filters.
+    let (opts, _) = try ytdlp.parseOptions(args: [
+        "--ignore-config", "--no-playlist", "--no-check-certificates",
+        "--socket-timeout", "20", "--quiet", "--ffmpeg-location", "/dev/null/no-ffmpeg",
+        url
+    ])
     opts["js_runtimes"] = PythonObject(["deno": ["path": PythonJSBridge.fakeDenoPath]])
     // CLAUDE.md §15.3: yt-dlp's `YoutubeDL.__init__` runs an ffmpeg version probe
     // (`Popen(['ffmpeg', '-bsfs']).communicate()`). On iOS the YoutubeDL-iOS `Pop` class

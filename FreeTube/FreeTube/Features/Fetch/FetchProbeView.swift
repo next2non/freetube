@@ -83,13 +83,13 @@ struct FetchProbeView: View {
         let videoFormats = media.formats.filter { $0.hasVideo && $0.url != nil && $0.protocolKind != .unsupported }
         let audioFormats = media.formats.filter { $0.hasAudio && $0.url != nil && $0.protocolKind != .unsupported }
 
-        let streamURLs = streamingURLs(media)
+        let streams = MediaSource(media: media).direct(quality: UserPreferences().preferredQuality)
         List {
             Section {
                 headerCell(media)
-                if !streamURLs.isEmpty {
+                if !streams.isEmpty {
                     Button {
-                        player.loadRemoteMedia(media, urls: streamURLs)
+                        player.loadRemoteMedia(media, streams: streams)
                         player.fullScreenPresented = true
                     } label: {
                         Label("Stream now", systemImage: "play.circle.fill")
@@ -150,23 +150,6 @@ struct FetchProbeView: View {
         .onChange(of: model.selectedVideoFormat?.id) { _, _ in
             model.recomputeConversionDefaults()
         }
-    }
-
-    private func streamingURLs(_ media: RemoteMedia) -> [URL] {
-        let quality = UserPreferences().preferredQuality
-        let ceiling = quality.heightCap ?? Int.max
-        return media.formats.filter { format in
-            guard format.url?.scheme?.lowercased() == "https" else { return false }
-            if quality == .audioOnly {
-                return format.isAudioOnly && format.ext == "m4a" && format.protocolKind == .https
-            }
-            return format.isProgressive && (format.protocolKind == .hls ||
-                (format.protocolKind == .https && format.ext == "mp4"))
-        }.sorted { lhs, rhs in
-            let lh = lhs.height ?? 0, rh = rhs.height ?? 0
-            if (lh <= ceiling) != (rh <= ceiling) { return lh <= ceiling }
-            return lh <= ceiling ? lh > rh : lh < rh
-        }.compactMap(\.url)
     }
 
     /// Pretty codec label for the "Source codec" caption under the Convert toggle. Mirrors

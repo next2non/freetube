@@ -12,4 +12,6 @@ struct VideoFormat: Identifiable, Hashable, Sendable {
     let isVideoOnly: Bool
     let isAudioOnly: Bool
     let containsBothTracks: Bool
+    /// User-Agent used by the source that returned this signed URL; never persist URLs.
+    let userAgent: String?
 }

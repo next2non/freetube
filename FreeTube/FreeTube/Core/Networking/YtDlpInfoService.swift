@@ -18,7 +18,7 @@ final class YtDlpInfoService: Sendable {
     private let log = AppLog(subsystem: "com.leshko.freetube", category: "YtDlpInfoService")
 
     func probe(url: String) async throws -> RemoteMedia {
-        log.info("[probe] start url=\(url, privacy: .public)")
+        log.info("[probe] start")
         let startedAt = Date()
         do {
             log.info("[probe] calling PythonRunner.runIsolated…")
@@ -51,7 +51,7 @@ final class YtDlpInfoService: Sendable {
             log.info("[probe] OK in \(String(format: "%.1f", dur), privacy: .public)s — \(media.formats.count, privacy: .public) formats title=\"\(media.title, privacy: .public)\"")
             return media
         } catch {
-            log.error("[probe] failed: \(String(describing: error), privacy: .public)")
+            log.error("[probe] failed: \(String(describing: error), privacy: .private)")
             throw error
         }
     }
@@ -82,6 +82,7 @@ final class YtDlpInfoService: Sendable {
         let extractorRaw = info.checking["extractor"].flatMap(String.init) ?? ""
         let extractor = !extractorKey.isEmpty ? extractorKey : extractorRaw
 
+        let baseAgent = info.checking["http_headers"]?.checking["User-Agent"].flatMap(String.init)
         let formatsRaw: [PythonObject] = {
             guard let raw = info.checking["formats"] else { return [] }
             return Array(raw)
@@ -89,7 +90,7 @@ final class YtDlpInfoService: Sendable {
         var formats: [RemoteFormat] = []
         formats.reserveCapacity(formatsRaw.count)
         for fmt in formatsRaw {
-            if let parsed = parseFormat(fmt) {
+            if let parsed = parseFormat(fmt, defaultAgent: baseAgent) {
                 formats.append(parsed)
             }
         }
@@ -125,7 +126,7 @@ final class YtDlpInfoService: Sendable {
         )
     }
 
-    private static func parseFormat(_ fmt: PythonObject) -> RemoteFormat? {
+    private static func parseFormat(_ fmt: PythonObject, defaultAgent: String?) -> RemoteFormat? {
         let id = fmt.checking["format_id"].flatMap(String.init) ?? ""
         guard !id.isEmpty else { return nil }
 
@@ -178,7 +179,9 @@ final class YtDlpInfoService: Sendable {
             abr: abrRaw > 0 ? abrRaw : nil,
             filesize: sizeInt > 0 ? sizeInt : nil,
             protocolKind: protocolKind,
-            rawProtocol: protocolStr
+            rawProtocol: protocolStr,
+            userAgent: fmt.checking["http_headers"]?.checking["User-Agent"].flatMap(String.init) ?? defaultAgent,
+            manifestURL: fmt.checking["manifest_url"].flatMap(String.init).flatMap(URL.init(string:))
         )
     }
 }

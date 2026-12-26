@@ -194,7 +194,7 @@ enum Mappers {
 
     // MARK: - Formats
 
-    static func format(from yt: any DownloadFormat) -> VideoFormat {
+    static func format(from yt: any DownloadFormat, combined: Bool, userAgent: String?) -> VideoFormat {
         let mime = yt.mimeType ?? ""
         if let video = yt as? VideoDownloadFormat {
             return VideoFormat(
@@ -205,9 +205,10 @@ enum Mappers {
                 width: video.width,
                 bitrate: video.averageBitrate,
                 audioSampleRate: nil,
-                isVideoOnly: true,
+                isVideoOnly: !combined,
                 isAudioOnly: false,
-                containsBothTracks: false
+                containsBothTracks: combined,
+                userAgent: userAgent
             )
         }
         if let audio = yt as? AudioOnlyFormat {
@@ -221,7 +222,8 @@ enum Mappers {
                 audioSampleRate: audio.audioSampleRate,
                 isVideoOnly: false,
                 isAudioOnly: true,
-                containsBothTracks: false
+                containsBothTracks: false,
+                userAgent: userAgent
             )
         }
         return VideoFormat(
@@ -234,7 +236,8 @@ enum Mappers {
             audioSampleRate: nil,
             isVideoOnly: false,
             isAudioOnly: false,
-            containsBothTracks: true
+            containsBothTracks: combined,
+            userAgent: userAgent
         )
     }
 }

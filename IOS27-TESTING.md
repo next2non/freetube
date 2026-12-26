@@ -47,3 +47,11 @@ This is a targeted, uncompiled patch prepared on Linux; neither an Xcode build n
 - Paste an authorized media link in Link, confirm metadata/format preview, try Stream now when a playable muxed format is available, then separately test the Download button.
 - Start sign-in, leave for Mail to retrieve the verification code, return and confirm the same page is present. If iOS terminates WebKit's content process, an expired challenge may still need restarting.
 - Confirm existing downloaded files play offline, and optional Download before playback mode still works.
+
+## Follow-up: stream resolution and file validation
+- YouTubeKit's default and adaptive arrays use identical SDK video types; the mapping now carries the response origin and audio/video classification. CI runs MediaSourceTests using synthetic URLs only (no remote request).
+- Settings → Playback → Download if streaming fails defaults to ON; HLS/progressive/remote adaptive playback is always tried first. Turn this OFF to confirm streaming alone, then turn it ON to test the automatic fallback.
+- Test a public video you are authorized to view and download, at 360p and 720p. A stream must begin without a completed Downloads entry. For a fallback download, verify a playable audio/video file appears in Downloads and plays offline. Explicitly download a video from the menu as well; no empty or partial file should appear after a failed transfer.
+- Confirm account remains signed in when a video is unavailable.
+- Settings → yt-dlp → Update now displays the installed compatible version, actual Python version and latest upstream release. 2026.12.12 requires Python >=3.11 and EJS 0.9.0; the existing pinned dependency supports Python 3.10 and EJS 0.8.0. This build does not replace the embedded interpreter.
+- If streaming and download still fail, enable Save logs to file, reproduce once, then share the latest log. Use non-restricted test media and omit any account credentials or signed media URLs.

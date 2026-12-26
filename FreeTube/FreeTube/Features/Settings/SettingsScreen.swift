@@ -41,12 +41,12 @@ struct SettingsScreen: View {
                             Text(quality.rawValue).tag(quality)
                         }
                     }
-                    Toggle("Download before playback", isOn: Bindable(model).alwaysDownloadBeforePlayback)
+                    Toggle("Download if streaming fails", isOn: Bindable(model).downloadIfStreamingFails)
                     Toggle("Autoplay next video", isOn: Bindable(model).autoplayNext)
                 } header: {
                     Text("Playback")
                 } footer: {
-                    Text("Stream directly by default. Download before playback is optional. Preferred quality is a maximum for supported streams.")
+                    Text("FreeTube always tries streaming first. If no playable stream opens, it can download a playable file and start playback. Turn off the fallback to stream only.")
                 }
 
                 Section("Search") {
@@ -55,8 +55,6 @@ struct SettingsScreen: View {
 
                 Section {
                     Toggle("Allow cellular data", isOn: Bindable(model).allowCellularDownloads)
-                    Toggle("Prefetch next video", isOn: Bindable(model).prefetchNextInQueue)
-                        .disabled(!model.alwaysDownloadBeforePlayback)
                     Picker("Cache limit", selection: Bindable(model).downloadCacheLimit) {
                         ForEach(DownloadCacheLimit.allCases) { option in
                             Text(option.displayName).tag(option)
@@ -70,7 +68,7 @@ struct SettingsScreen: View {
                 } header: {
                     Text("Downloads")
                 } footer: {
-                    Text("Currently using \(formattedCacheUsage). When the cache exceeds the limit, the oldest downloads are removed to fit.\n\nIn download-before-playback mode, prefetch starts a background download of the next queued video as soon as the current one plays, so tapping Next is instant. Turn off to save bandwidth.\n\nParallel fragments controls how many HLS/DASH chunks yt-dlp fetches at once inside a single download — higher values are faster on good connections; values above 8 can trigger YouTube rate-limiting.")
+                    Text("Currently using \(formattedCacheUsage). When the cache exceeds the limit, the oldest downloads are removed to fit.\n\nParallel fragments controls how many HLS/DASH chunks yt-dlp fetches at once inside a single download — higher values are faster on good connections; values above 8 can trigger YouTube rate-limiting.")
                 }
 
                 Section {
@@ -78,6 +76,15 @@ struct SettingsScreen: View {
                         Text(model.ytDlpVersion.isEmpty ? "Not yet loaded" : model.ytDlpVersion)
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
+                    }
+                    LabeledContent("Python runtime") {
+                        Text(verbatim: model.pythonVersion)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let upstream = model.ytDlpUpstreamVersion {
+                        LabeledContent("Latest upstream") {
+                            Text(verbatim: upstream).foregroundStyle(.secondary)
+                        }
                     }
                     LabeledContent("Last updated") {
                         Text(model.ytDlpLastUpdatedDisplay ?? "Never")
@@ -115,7 +122,7 @@ struct SettingsScreen: View {
                 } header: {
                     Text(verbatim: "yt-dlp")
                 } footer: {
-                    Text("The embedded Python 3.10 runtime supports yt-dlp through 2026.10.21. Update now verifies the compatible engine. Newer releases require Python 3.11 or later.")
+                    Text("The embedded Python 3.10 runtime supports yt-dlp through 2026.10.21. Update now verifies the installed compatible engine and checks GitHub for the latest release. Newer releases require Python 3.11 or later and an updated bundled JavaScript solver.")
                 }
 
                 Section {

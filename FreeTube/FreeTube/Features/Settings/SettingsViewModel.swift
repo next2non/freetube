@@ -19,8 +19,8 @@ final class SettingsViewModel {
         didSet { preferences.allowCellularDownloads = allowCellularDownloads }
     }
 
-    var alwaysDownloadBeforePlayback: Bool {
-        didSet { preferences.alwaysDownloadBeforePlayback = alwaysDownloadBeforePlayback }
+    var downloadIfStreamingFails: Bool {
+        didSet { preferences.downloadIfStreamingFails = downloadIfStreamingFails }
     }
 
     var autoplayNext: Bool {
@@ -70,7 +70,7 @@ final class SettingsViewModel {
         preferredQuality = persisted.preferredQuality
         appearanceMode = persisted.appearanceMode
         allowCellularDownloads = persisted.allowCellularDownloads
-        alwaysDownloadBeforePlayback = persisted.alwaysDownloadBeforePlayback
+        downloadIfStreamingFails = persisted.downloadIfStreamingFails
         autoplayNext = persisted.autoplayNext
         prefetchNextInQueue = persisted.prefetchNextInQueue
         restrictedSearchMode = persisted.restrictedSearchMode
@@ -85,6 +85,8 @@ final class SettingsViewModel {
     /// updater is what reads `__version__` back. Empty-string fallback keeps the Settings row
     /// renderable even when this hasn't been populated yet.
     var ytDlpVersion: String { YtDlpUpdater.shared.version }
+    var ytDlpUpstreamVersion: String? { YtDlpUpdater.shared.upstreamVersion }
+    var pythonVersion: String { YtDlpUpdater.shared.pythonVersion ?? "3.10" }
 
     /// Display string for the last successful yt-dlp refresh, formatted in the user's locale.
     /// `nil` ⇒ "Never" in the UI (initial-install state before the TTL check has fired).

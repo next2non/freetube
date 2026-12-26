@@ -170,7 +170,7 @@ final class PlayerStateManager {
     }
 
     /// Stream a format from the Link preview, without saving an offline file.
-    func loadRemoteMedia(_ media: RemoteMedia, urls: [URL]) {
+    func loadRemoteMedia(_ media: RemoteMedia, streams: [MediaStream]) {
         cancelResolution()
         pause()
         player.removeAllItems()
@@ -189,9 +189,9 @@ final class PlayerStateManager {
         let generation = playbackGeneration
         let quality = preferences.preferredQuality
         playbackTask = Task {
-            for url in urls {
+            for stream in streams {
                 guard isCurrent(generation) else { return }
-                if await tryPlayback(url, quality: quality, generation: generation) {
+                if await tryPlayback(stream.url, quality: quality, generation: generation, userAgent: stream.userAgent) {
                     loadState = .readyToPlay
                     updateNowPlaying()
                     play()
@@ -434,28 +434,33 @@ final class PlayerStateManager {
             opened = await tryPlayback(local, quality: quality, generation: generation)
         }
         guard isCurrent(generation) else { return }
-        // Stream first by default; only explicitly opted-in users trigger a download.
-        if !opened && preferences.alwaysDownloadBeforePlayback {
-            loadState = .downloading(progress: 0, phase: nil)
+        // Stream first for all videos that are not already on disk.
+        if !opened {
+            loadState = .resolving
+            opened = await tryStreams(videoID: video.id, quality: quality, generation: generation)
+        }
+        guard isCurrent(generation) else { return }
+        // Only after exhausting native streaming do we save a file, if the user allows it.
+        if !opened && preferences.downloadIfStreamingFails && !video.isLive {
+            player.removeAllItems()
+            loadState = .downloading(progress: 0, phase: "fallback")
             startProgressObservation(for: video.id)
             do {
                 let local = try await DownloadManager.shared.ensureDownloaded(
                     video: video, quality: quality, priority: .userInitiated)
                 opened = await tryPlayback(local, quality: quality, generation: generation)
             } catch {
-                log.notice("Download-before-playback failed; trying streaming")
+                log.error("Fallback download failed: \(error.localizedDescription, privacy: .private)")
             }
             guard isCurrent(generation) else { return }
             stopProgressObservation()
         }
-        if !opened {
-            loadState = .resolving
-            opened = await tryStreams(videoID: video.id, quality: quality, generation: generation)
-        }
         guard isCurrent(generation) else { return }
         guard opened else {
             player.removeAllItems()
-            loadState = .failed("Couldn't load a playable video stream. Try again or choose Download from the video menu.")
+            loadState = .failed(preferences.downloadIfStreamingFails && !video.isLive
+                ? "Streaming and the fallback download both failed. Check Downloads for details, or try another video."
+                : "Couldn't open a playable stream. Try the Download option for non-live videos.")
             return
         }
         loadState = .readyToPlay
@@ -464,104 +469,104 @@ final class PlayerStateManager {
         if !skipRecommendations {
             Task { [weak self] in
                 await self?.fillQueueWithRecommendations(for: video, generation: generation)
-                guard let self, self.isCurrent(generation) else { return }
-                self.prefetchNextUpcoming()
             }
-        } else {
-            prefetchNextUpcoming()
         }
     }
 
-    private func prefetchNextUpcoming() {
-        guard preferences.alwaysDownloadBeforePlayback,
-              preferences.prefetchNextInQueue,
-              let next = queue.upcomingItems(count: 1).first else { return }
-        Task { [preferredQuality = preferences.preferredQuality] in
-            _ = try? await DownloadManager.shared.ensureDownloaded(video: next, quality: preferredQuality)
-        }
-    }
-
-    /// AVPlayer reads the remote URL directly; no complete file is written to Downloads.
+    /// AVPlayer reads the remote URL directly with the source's documented User-Agent option;
+    /// no complete file is written to Downloads.
     /// A URL returned by an extractor is not proof it plays. Wait for AVFoundation to
     /// report readiness before declaring success; try another format when it fails.
-    private func tryPlayback(_ url: URL, quality: VideoQuality, generation: UUID) async -> Bool {
+    private func tryPlayback(_ url: URL, quality: VideoQuality, generation: UUID, userAgent: String? = nil) async -> Bool {
         guard isCurrent(generation) else { return false }
         guard url.isFileURL || url.scheme?.lowercased() == "https" else { return false }
-        let item = AVPlayerItem(url: url)
+        let options: [String: Any] = userAgent.map { [AVURLAssetHTTPUserAgentKey: $0] } ?? [:]
+        let item = AVPlayerItem(asset: AVURLAsset(url: url, options: options))
         if !url.isFileURL, let height = quality.heightCap, height > 0 {
             item.preferredMaximumResolution = CGSize(width: CGFloat(height) * 16 / 9, height: CGFloat(height))
         }
+        return await waitUntilReady(item, generation: generation)
+    }
+
+    private func waitUntilReady(_ item: AVPlayerItem, generation: UUID) async -> Bool {
+        guard isCurrent(generation) else { return false }
         loadItem(item)
-        for _ in 0..<60 {
+        for _ in 0..<48 {
             guard isCurrent(generation), player.currentItem === item else { return false }
-            switch item.status {
-            case .readyToPlay:
-                return true
-            case .failed:
+            if item.status == .readyToPlay { return true }
+            if item.status == .failed {
+                let error = item.error as NSError?
+                log.notice("candidate failed domain=\(error?.domain ?? "unknown", privacy: .public) code=\(error?.code ?? 0, privacy: .public)")
                 return false
-            default:
-                try? await Task.sleep(for: .milliseconds(250))
             }
+            try? await Task.sleep(for: .milliseconds(250))
         }
+        log.notice("candidate timed out before ready")
         return false
     }
 
     private func tryStreams(videoID: String, quality: VideoQuality, generation: UUID) async -> Bool {
-        let service = VideoService()
-        var tried = Set<URL>()
-        // Each source is queried only if the preceding candidates fail.
-        for source in 0..<3 {
+        let service = MediaSourceService()
+        var seen = Set<MediaStream>()
+        var adaptive: [(MediaStream, MediaStream)] = []
+        for tier in MediaSourceService.Tier.allCases {
             guard isCurrent(generation) else { return false }
-            let candidates: [URL]
-            switch source {
-            case 0:
-                if let info = try? await service.fetchInfo(id: videoID) {
-                    candidates = Self.streamCandidates(info: info, formats: info.formats, quality: quality)
-                } else { candidates = [] }
-            case 1:
-                if let info = try? await service.fetchInfoViaTVHTML5(id: videoID) {
-                    candidates = Self.streamCandidates(info: info, formats: info.formats, quality: quality)
-                } else { candidates = [] }
-            default:
-                if let probe = try? await YtDlpInfoService().probe(url: "https://www.youtube.com/watch?v=\(videoID)") {
-                    let formats = probe.formats.filter { format in
-                        guard format.url != nil else { return false }
-                        if quality == .audioOnly { return format.isAudioOnly && format.ext == "m4a" && format.protocolKind == .https }
-                        // Do not play a video-only or DASH fragment as a complete stream.
-                        return format.isProgressive && (format.protocolKind == .hls ||
-                            (format.protocolKind == .https && format.ext == "mp4"))
-                    }
-                    let ceiling = quality.heightCap ?? Int.max
-                    candidates = formats.sorted { lhs, rhs in
-                        let lh = lhs.height ?? 0, rh = rhs.height ?? 0
-                        if (lh <= ceiling) != (rh <= ceiling) { return lh <= ceiling }
-                        return lh <= ceiling ? lh > rh : lh < rh
-                    }.compactMap(\.url)
-                } else { candidates = [] }
+            do {
+                let source = try await service.resolve(videoID: videoID, tier: tier)
+                if quality != .audioOnly, let v = source.video(quality: quality).first, let a = source.audio.first {
+                    adaptive.append((v, a))
+                }
+                for stream in source.direct(quality: quality).prefix(4) where seen.insert(stream).inserted {
+                    guard isCurrent(generation) else { return false }
+                    log.info("trying \(tier.rawValue, privacy: .public) \(String(describing: stream.kind), privacy: .public)")
+                    if await tryPlayback(stream.url, quality: quality, generation: generation, userAgent: stream.userAgent) { return true }
+                }
+            } catch {
+                log.notice("stream source \(tier.rawValue, privacy: .public) unavailable")
             }
-            for url in candidates.prefix(5) where tried.insert(url).inserted {
-                guard isCurrent(generation) else { return false }
-                if await tryPlayback(url, quality: quality, generation: generation) { return true }
-            }
+        }
+        // Separate MP4 audio/video tracks can sometimes be streamed together as an
+        // AVFoundation composition. Try this only after ordinary HLS/progressive streams.
+        for pair in adaptive.prefix(2) {
+            guard isCurrent(generation) else { return false }
+            if await tryAdaptivePlayback(video: pair.0, audio: pair.1, generation: generation) { return true }
         }
         return false
     }
 
-    private static func streamCandidates(info: VideoInfo, formats: [VideoFormat], quality: VideoQuality) -> [URL] {
-        let ceiling = quality.heightCap ?? Int.max
-        let compatible = formats.filter {
-            $0.url != nil && (quality == .audioOnly
-                ? ($0.isAudioOnly && $0.mimeType.contains("mp4"))
-                : ($0.containsBothTracks && $0.mimeType.contains("mp4")))
-        }.sorted {
-            let lh = $0.height ?? 0, rh = $1.height ?? 0
-            if (lh <= ceiling) != (rh <= ceiling) { return lh <= ceiling }
-            return lh <= ceiling ? lh > rh : lh < rh
-        }.compactMap(\.url)
-        if quality != .audioOnly, let hls = info.streamingURL {
-            return [hls] + compatible
+    private func tryAdaptivePlayback(video: MediaStream, audio: MediaStream, generation: UUID) async -> Bool {
+        let videoOptions: [String: Any] = video.userAgent.map { [AVURLAssetHTTPUserAgentKey: $0] } ?? [:]
+        let audioOptions: [String: Any] = audio.userAgent.map { [AVURLAssetHTTPUserAgentKey: $0] } ?? [:]
+        let va = AVURLAsset(url: video.url, options: videoOptions)
+        let aa = AVURLAsset(url: audio.url, options: audioOptions)
+        let timeout = Task { @MainActor in
+            do { try await Task.sleep(for: .seconds(12)) } catch { return }
+            va.cancelLoading()
+            aa.cancelLoading()
         }
-        return compatible
+        defer { timeout.cancel() }
+        do {
+            async let videos = va.loadTracks(withMediaType: .video)
+            async let audios = aa.loadTracks(withMediaType: .audio)
+            let (videoTracks, audioTracks) = try await (videos, audios)
+            guard let v = videoTracks.first, let a = audioTracks.first, isCurrent(generation) else { return false }
+            async let vr = v.load(.timeRange)
+            async let ar = a.load(.timeRange)
+            let (videoRange, audioRange) = try await (vr, ar)
+            let duration = CMTimeMinimum(videoRange.duration, audioRange.duration)
+            guard duration.seconds.isFinite, duration.seconds > 0, isCurrent(generation) else { return false }
+
+            let composition = AVMutableComposition(urlAssetInitializationOptions: videoOptions)
+            guard let vt = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
+                  let at = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { return false }
+            try vt.insertTimeRange(CMTimeRange(start: videoRange.start, duration: duration), of: v, at: .zero)
+            try at.insertTimeRange(CMTimeRange(start: audioRange.start, duration: duration), of: a, at: .zero)
+            timeout.cancel()
+            return await waitUntilReady(AVPlayerItem(asset: composition), generation: generation)
+        } catch {
+            log.notice("adaptive remote composition not playable")
+            return false
+        }
     }
 
     /// Fetches `MoreVideoInfosResponse` for the current video and appends the recommended videos to

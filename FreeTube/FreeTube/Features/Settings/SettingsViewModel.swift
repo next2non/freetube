@@ -5,36 +5,30 @@ import Observation
 @Observable
 @MainActor
 final class SettingsViewModel {
-    var preferences = UserPreferences()
+    private let preferences = UserPreferences()
 
     var preferredQuality: VideoQuality {
-        get { preferences.preferredQuality }
-        set { preferences.preferredQuality = newValue }
+        didSet { preferences.preferredQuality = preferredQuality }
     }
 
     var appearanceMode: AppearanceMode {
-        get { preferences.appearanceMode }
-        set { preferences.appearanceMode = newValue }
+        didSet { preferences.appearanceMode = appearanceMode }
     }
 
     var allowCellularDownloads: Bool {
-        get { preferences.allowCellularDownloads }
-        set { preferences.allowCellularDownloads = newValue }
+        didSet { preferences.allowCellularDownloads = allowCellularDownloads }
     }
 
     var alwaysDownloadBeforePlayback: Bool {
-        get { preferences.alwaysDownloadBeforePlayback }
-        set { preferences.alwaysDownloadBeforePlayback = newValue }
+        didSet { preferences.alwaysDownloadBeforePlayback = alwaysDownloadBeforePlayback }
     }
 
     var autoplayNext: Bool {
-        get { preferences.autoplayNext }
-        set { preferences.autoplayNext = newValue }
+        didSet { preferences.autoplayNext = autoplayNext }
     }
 
     var prefetchNextInQueue: Bool {
-        get { preferences.prefetchNextInQueue }
-        set { preferences.prefetchNextInQueue = newValue }
+        didSet { preferences.prefetchNextInQueue = prefetchNextInQueue }
     }
 
     // MARK: - Diagnostics
@@ -57,24 +51,31 @@ final class SettingsViewModel {
     }
 
     var restrictedSearchMode: Bool {
-        get { preferences.restrictedSearchMode }
-        set { preferences.restrictedSearchMode = newValue }
+        didSet { preferences.restrictedSearchMode = restrictedSearchMode }
     }
 
     var downloadCacheLimit: DownloadCacheLimit {
-        get { preferences.downloadCacheLimit }
-        set {
-            preferences.downloadCacheLimit = newValue
-            // Apply the new cap immediately so the user doesn't have to download a new video to
-            // see eviction kick in. `DownloadsStore.enforceCacheLimit` no-ops on `.unlimited`
-            // (nil bytes) and posts the change notification once files have been removed.
-            DownloadsStore.shared.enforceCacheLimit(newValue.bytes)
+        didSet {
+            preferences.downloadCacheLimit = downloadCacheLimit
+            DownloadsStore.shared.enforceCacheLimit(downloadCacheLimit.bytes)
         }
     }
 
     var concurrentFragments: Int {
-        get { preferences.concurrentFragments }
-        set { preferences.concurrentFragments = newValue }
+        didSet { preferences.concurrentFragments = concurrentFragments }
+    }
+
+    init() {
+        let persisted = UserPreferences()
+        preferredQuality = persisted.preferredQuality
+        appearanceMode = persisted.appearanceMode
+        allowCellularDownloads = persisted.allowCellularDownloads
+        alwaysDownloadBeforePlayback = persisted.alwaysDownloadBeforePlayback
+        autoplayNext = persisted.autoplayNext
+        prefetchNextInQueue = persisted.prefetchNextInQueue
+        restrictedSearchMode = persisted.restrictedSearchMode
+        downloadCacheLimit = persisted.downloadCacheLimit
+        concurrentFragments = persisted.concurrentFragments
     }
 
     // MARK: - yt-dlp updater
@@ -83,12 +84,12 @@ final class SettingsViewModel {
     /// at least once — the package's own first-run download happens before that, but the
     /// updater is what reads `__version__` back. Empty-string fallback keeps the Settings row
     /// renderable even when this hasn't been populated yet.
-    var ytDlpVersion: String { preferences.ytDlpVersion }
+    var ytDlpVersion: String { YtDlpUpdater.shared.version }
 
     /// Display string for the last successful yt-dlp refresh, formatted in the user's locale.
     /// `nil` ⇒ "Never" in the UI (initial-install state before the TTL check has fired).
     var ytDlpLastUpdatedDisplay: String? {
-        guard let date = preferences.lastYtDlpUpdate else { return nil }
+        guard let date = YtDlpUpdater.shared.lastUpdated else { return nil }
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .short
         return formatter.localizedString(for: date, relativeTo: Date())

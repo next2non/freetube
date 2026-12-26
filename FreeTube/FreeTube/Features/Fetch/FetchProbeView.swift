@@ -20,6 +20,7 @@ import Kingfisher
 @available(iOS 17.0, *)
 struct FetchProbeView: View {
     @Bindable var model: FetchViewModel
+    @Environment(PlayerStateManager.self) private var player
     @State private var downloads = URLDownloadManager.shared
 
     var body: some View {
@@ -82,9 +83,18 @@ struct FetchProbeView: View {
         let videoFormats = media.formats.filter { $0.hasVideo && $0.url != nil && $0.protocolKind != .unsupported }
         let audioFormats = media.formats.filter { $0.hasAudio && $0.url != nil && $0.protocolKind != .unsupported }
 
+        let streamURLs = streamingURLs(media)
         List {
             Section {
                 headerCell(media)
+                if !streamURLs.isEmpty {
+                    Button {
+                        player.loadRemoteMedia(media, urls: streamURLs)
+                        player.fullScreenPresented = true
+                    } label: {
+                        Label("Stream now", systemImage: "play.circle.fill")
+                    }
+                }
             }
             .listRowSeparator(.hidden)
 
@@ -140,6 +150,23 @@ struct FetchProbeView: View {
         .onChange(of: model.selectedVideoFormat?.id) { _, _ in
             model.recomputeConversionDefaults()
         }
+    }
+
+    private func streamingURLs(_ media: RemoteMedia) -> [URL] {
+        let quality = UserPreferences().preferredQuality
+        let ceiling = quality.heightCap ?? Int.max
+        return media.formats.filter { format in
+            guard format.url?.scheme?.lowercased() == "https" else { return false }
+            if quality == .audioOnly {
+                return format.isAudioOnly && format.ext == "m4a" && format.protocolKind == .https
+            }
+            return format.isProgressive && (format.protocolKind == .hls ||
+                (format.protocolKind == .https && format.ext == "mp4"))
+        }.sorted { lhs, rhs in
+            let lh = lhs.height ?? 0, rh = rhs.height ?? 0
+            if (lh <= ceiling) != (rh <= ceiling) { return lh <= ceiling }
+            return lh <= ceiling ? lh > rh : lh < rh
+        }.compactMap(\.url)
     }
 
     /// Pretty codec label for the "Source codec" caption under the Convert toggle. Mirrors

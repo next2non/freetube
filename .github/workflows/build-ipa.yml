@@ -52,6 +52,14 @@ jobs:
           print("Resolved iOS 27 popup dependency versions:", pins["lnpopupui"], pins["lnpopupcontroller"])
           PY
 
+      - name: Bundle compatible yt-dlp engine
+        run: |
+          set -euo pipefail
+          engine=FreeTube/FreeTube/yt-dlp-compatible.zip
+          curl --fail --location --retry 3 https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.21/yt-dlp -o "$engine"
+          echo "b7af77f686e95f7845ce8d09d21957718febb8b48b30555adb9dd2292ad7bf14  $engine" | shasum -a 256 -c -
+          python3 -m zipfile --test "$engine"
+
       - name: Build unsigned arm64 app
         run: |
           set -euo pipefail
@@ -75,6 +83,7 @@ jobs:
         run: |
           set -euo pipefail
           test -f "$APP/Info.plist"
+          test -f "$APP/yt-dlp-compatible.zip"
           plutil -lint "$APP/Info.plist"
           binary="$APP/$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$APP/Info.plist")"
           test -f "$binary"

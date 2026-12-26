@@ -1,14 +1,21 @@
 import Foundation
 import SwiftUI
 
-/// Lightweight user preferences stored in `UserDefaults` via `@AppStorage`. Use this for primitive flags only;
+/// Lightweight user preferences stored directly in `UserDefaults`. Use this for primitive flags only;
 /// anything queryable belongs in SwiftData.
 struct UserPreferences {
+    private var defaults: UserDefaults { .standard }
     /// Default to 360p on a fresh install — it's the only YouTube format that ships as a single
     /// combined progressive mp4 (itag 18), so downloads complete fast and skip the Swift-side
     /// ffmpeg mux step. Users can bump it higher in Settings.
-    @AppStorage("preferredQuality") var preferredQualityRaw: String = VideoQuality.p360.rawValue
-    @AppStorage("alwaysDownloadBeforePlayback") var alwaysDownloadBeforePlayback: Bool = false
+    var preferredQualityRaw: String {
+        get { defaults.object(forKey: "preferredQuality") as? String ?? VideoQuality.p360.rawValue }
+        nonmutating set { defaults.set(newValue, forKey: "preferredQuality") }
+    }
+    var alwaysDownloadBeforePlayback: Bool {
+        get { defaults.object(forKey: "alwaysDownloadBeforePlayback") as? Bool ?? false }
+        nonmutating set { defaults.set(newValue, forKey: "alwaysDownloadBeforePlayback") }
+    }
     /// When `true`, downloads (and playback-time fetches, since those use the same path) are
     /// allowed to run over cellular. Default is `true` — permissive — so a fresh install
     /// works out of the box on a phone without Wi-Fi. Users who pay per MB can disable this
@@ -16,47 +23,83 @@ struct UserPreferences {
     /// Wi-Fi comes back. Was previously stored under the `wifiOnlyDownloads` key with the
     /// opposite meaning (true = blocked on cellular); fresh key here so the default flips
     /// cleanly for existing installs.
-    @AppStorage("allowCellularDownloads") var allowCellularDownloads: Bool = true
-    @AppStorage("autoplayNext") var autoplayNext: Bool = true
+    var allowCellularDownloads: Bool {
+        get { defaults.object(forKey: "allowCellularDownloads") as? Bool ?? true }
+        nonmutating set { defaults.set(newValue, forKey: "allowCellularDownloads") }
+    }
+    var autoplayNext: Bool {
+        get { defaults.object(forKey: "autoplayNext") as? Bool ?? true }
+        nonmutating set { defaults.set(newValue, forKey: "autoplayNext") }
+    }
     /// When true, `LogFileWriter` opens a new file under `Documents/Logs/` on every app
     /// launch and mirrors the unified-log entries for our subsystem into it. Useful for
     /// capturing diagnostic traces from TestFlight / sideload installs where Console.app
     /// access isn't practical. Defaults off — only a handful of users will ever flip this.
-    @AppStorage("logToFile") var logToFile: Bool = false
+    var logToFile: Bool {
+        get { defaults.object(forKey: "logToFile") as? Bool ?? false }
+        nonmutating set { defaults.set(newValue, forKey: "logToFile") }
+    }
     /// When true (default), `PlayerStateManager` kicks off a background download of the
     /// next queue item right after the current video starts playing — so Next-tap is
     /// instant. Users who want to save bandwidth (or who tend not to advance through the
     /// queue) can flip this off in Settings.
-    @AppStorage("prefetchNextInQueue") var prefetchNextInQueue: Bool = true
-    @AppStorage("restrictedSearchMode") var restrictedSearchMode: Bool = false
-    @AppStorage("appearanceMode") var appearanceModeRaw: String = AppearanceMode.system.rawValue
-    @AppStorage("downloadCacheLimit") var downloadCacheLimitRaw: String = DownloadCacheLimit.unlimited.rawValue
+    var prefetchNextInQueue: Bool {
+        get { defaults.object(forKey: "prefetchNextInQueue") as? Bool ?? true }
+        nonmutating set { defaults.set(newValue, forKey: "prefetchNextInQueue") }
+    }
+    var restrictedSearchMode: Bool {
+        get { defaults.object(forKey: "restrictedSearchMode") as? Bool ?? false }
+        nonmutating set { defaults.set(newValue, forKey: "restrictedSearchMode") }
+    }
+    var appearanceModeRaw: String {
+        get { defaults.object(forKey: "appearanceMode") as? String ?? AppearanceMode.system.rawValue }
+        nonmutating set { defaults.set(newValue, forKey: "appearanceMode") }
+    }
+    var downloadCacheLimitRaw: String {
+        get { defaults.object(forKey: "downloadCacheLimit") as? String ?? DownloadCacheLimit.unlimited.rawValue }
+        nonmutating set { defaults.set(newValue, forKey: "downloadCacheLimit") }
+    }
     /// `--concurrent-fragments` value passed to yt-dlp. Higher values fetch more DASH/HLS chunks
     /// in parallel within a single download, cutting wall-clock time. Defaults to 4 — a good
     /// balance for cellular and consumer Wi-Fi. Values above 8 risk YouTube rate-limiting.
-    @AppStorage("concurrentFragments") var concurrentFragments: Int = 4
+    var concurrentFragments: Int {
+        get { defaults.object(forKey: "concurrentFragments") as? Int ?? 4 }
+        nonmutating set { defaults.set(newValue, forKey: "concurrentFragments") }
+    }
     /// Persisted playback rate (1.0 = normal speed). Mirrors `AVPlayer.defaultRate`, which is the
     /// value `AVPlayerViewController`'s built-in speed menu writes when the user picks 0.5×/1.5×/2×.
     /// `PlayerStateManager` reads this on init and observes the player's `defaultRate` to write
     /// changes back here — so a relaunch picks up where the last session left off.
-    @AppStorage("playbackRate") var playbackRate: Double = 1.0
+    var playbackRate: Double {
+        get { defaults.object(forKey: "playbackRate") as? Double ?? 1.0 }
+        nonmutating set { defaults.set(newValue, forKey: "playbackRate") }
+    }
 
     /// yt-dlp `__version__` from the last successful download/load (e.g. `"2026.3.17"`).
     /// Empty until `YtDlpUpdater` has loaded the module at least once. Displayed in Settings so
     /// the user can see what version they're running without opening the device log.
-    @AppStorage("ytDlpVersion") var ytDlpVersion: String = ""
+    var ytDlpVersion: String {
+        get { defaults.object(forKey: "ytDlpVersion") as? String ?? "" }
+        nonmutating set { defaults.set(newValue, forKey: "ytDlpVersion") }
+    }
 
     /// UNIX timestamp of the last successful yt-dlp re-download. `Date` itself isn't `AppStorage`-
     /// compatible without a wrapper, so we store the time interval and expose `Date?` below.
     /// Zero means "never refreshed since install" — the launch-time TTL check treats that as
     /// "use whatever's on disk" (the package's first-run download set it up).
-    @AppStorage("lastYtDlpUpdate") var lastYtDlpUpdateRaw: Double = 0
+    var lastYtDlpUpdateRaw: Double {
+        get { defaults.object(forKey: "lastYtDlpUpdate") as? Double ?? 0 }
+        nonmutating set { defaults.set(newValue, forKey: "lastYtDlpUpdate") }
+    }
 
     /// JSON-encoded `[RecentFetchURL]` for the "From URL" tab's recents list. Kept as JSON
     /// in `@AppStorage` instead of a SwiftData `@Model` because (a) it's a small bounded
     /// list (capped at 20), (b) the UI only ever reads the whole array, never queries it,
     /// and (c) keeping it in `UserDefaults` matches the rest of this struct's conventions.
-    @AppStorage("recentFetchURLs") var recentFetchURLsJSON: String = "[]"
+    var recentFetchURLsJSON: String {
+        get { defaults.object(forKey: "recentFetchURLs") as? String ?? "[]" }
+        nonmutating set { defaults.set(newValue, forKey: "recentFetchURLs") }
+    }
 
     var preferredQuality: VideoQuality {
         get { VideoQuality(rawValue: preferredQualityRaw) ?? .auto }

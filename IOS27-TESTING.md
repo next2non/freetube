@@ -38,3 +38,12 @@ Open https://github.com/next2non/freetube/actions. Select the new run. After suc
 5. If the app crashes, provide the latest FreeTube .ips crash report (Settings > Privacy & Security > Analytics & Improvements > Analytics Data) and the exact sideload/signing tool. For build failures provide FreeTube-Diagnostics from the Actions run. The dSYM is available for symbolication.
 
 This is a targeted, uncompiled patch prepared on Linux; neither an Xcode build nor an actual device launch can be confirmed until the GitHub Actions run and your test. A crash report is necessary to confirm the exact original failure. If the device reports a dyld/signature error, the signing tool or an embedded binary may need separate investigation.
+
+## Follow-up device test: streaming, preferences, sign-in, engine
+- The CI IPA bundles the official yt-dlp 2026.10.21 archive with its published SHA-256. It is the last release compatible with the embedded CPython 3.10 and EJS 0.8.0; the 2026.10.26 release dropped Python 3.10. Newer engines require upgrading the embedded Python package. The application's previous unversioned archive is ignored.
+- On a device, open Settings → yt-dlp → Update now. It should report 2026.10.21. Repeat; it should report the latest compatible version. This verifies the installed engine rather than installing unsupported updates.
+- Set Preferred quality to 720p, Parallel fragments to 8, leave Settings, reopen and relaunch. Values should persist. Return to desired values.
+- Leave Download before playback OFF. Start a publicly accessible video you are authorized to play; confirm it starts without creating an offline download. Try the video's menu → Download separately and inspect progress in Downloads. Try another video while the first resolves.
+- Paste an authorized media link in Link, confirm metadata/format preview, try Stream now when a playable muxed format is available, then separately test the Download button.
+- Start sign-in, leave for Mail to retrieve the verification code, return and confirm the same page is present. If iOS terminates WebKit's content process, an expired challenge may still need restarting.
+- Confirm existing downloaded files play offline, and optional Download before playback mode still works.

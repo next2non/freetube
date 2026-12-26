@@ -4,6 +4,7 @@ import Kingfisher
 @available(iOS 17.0, *)
 struct AccountScreen: View {
     @State private var model = AccountViewModel()
+    @State private var loginCoordinator = LoginCoordinator()
     @State private var showingLogin = false
 
     var body: some View {
@@ -68,9 +69,13 @@ struct AccountScreen: View {
             }
             .navigationTitle("Account")
             .task { await model.load() }
-            .sheet(isPresented: $showingLogin) {
-                LoginScreen()
-                    .onDisappear { Task { await model.load() } }
+            .sheet(isPresented: $showingLogin, onDismiss: {
+                loginCoordinator = LoginCoordinator()
+                Task {
+                    await model.load()
+                }
+            }) {
+                LoginScreen(coordinator: loginCoordinator)
             }
             .errorToast(Bindable(model).errorState)
         }

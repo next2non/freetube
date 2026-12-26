@@ -41,11 +41,12 @@ struct SettingsScreen: View {
                             Text(quality.rawValue).tag(quality)
                         }
                     }
+                    Toggle("Download before playback", isOn: Bindable(model).alwaysDownloadBeforePlayback)
                     Toggle("Autoplay next video", isOn: Bindable(model).autoplayNext)
                 } header: {
                     Text("Playback")
                 } footer: {
-                    Text("Videos download to your device before playback. Lower qualities save space and download faster.")
+                    Text("Stream directly by default. Download before playback is optional. Preferred quality is a maximum for supported streams.")
                 }
 
                 Section("Search") {
@@ -55,6 +56,7 @@ struct SettingsScreen: View {
                 Section {
                     Toggle("Allow cellular data", isOn: Bindable(model).allowCellularDownloads)
                     Toggle("Prefetch next video", isOn: Bindable(model).prefetchNextInQueue)
+                        .disabled(!model.alwaysDownloadBeforePlayback)
                     Picker("Cache limit", selection: Bindable(model).downloadCacheLimit) {
                         ForEach(DownloadCacheLimit.allCases) { option in
                             Text(option.displayName).tag(option)
@@ -68,7 +70,7 @@ struct SettingsScreen: View {
                 } header: {
                     Text("Downloads")
                 } footer: {
-                    Text("Currently using \(formattedCacheUsage). When the cache exceeds the limit, the oldest downloads are removed to fit.\n\nPrefetch starts a background download of the next queued video as soon as the current one plays, so tapping Next is instant. Turn off to save bandwidth.\n\nParallel fragments controls how many HLS/DASH chunks yt-dlp fetches at once inside a single download — higher values are faster on good connections; values above 8 can trigger YouTube rate-limiting.")
+                    Text("Currently using \(formattedCacheUsage). When the cache exceeds the limit, the oldest downloads are removed to fit.\n\nIn download-before-playback mode, prefetch starts a background download of the next queued video as soon as the current one plays, so tapping Next is instant. Turn off to save bandwidth.\n\nParallel fragments controls how many HLS/DASH chunks yt-dlp fetches at once inside a single download — higher values are faster on good connections; values above 8 can trigger YouTube rate-limiting.")
                 }
 
                 Section {
@@ -101,7 +103,7 @@ struct SettingsScreen: View {
                                 .foregroundStyle(.green)
                                 .font(.footnote)
                         case .noChange(let version):
-                            Label("Already at latest (\(version))", systemImage: "checkmark.circle")
+                            Label("Latest compatible version (\(version))", systemImage: "checkmark.circle")
                                 .foregroundStyle(.secondary)
                                 .font(.footnote)
                         case .failure(let message):
@@ -113,11 +115,7 @@ struct SettingsScreen: View {
                 } header: {
                     Text(verbatim: "yt-dlp")
                 } footer: {
-                    if #available(iOS 27.0, *) {
-                        Text("yt-dlp loads on demand on iOS 27 and later. Tap Update now to refresh it from GitHub.")
-                    } else {
-                        Text("yt-dlp is the engine that resolves YouTube stream URLs. FreeTube auto-refreshes it every 7 days from the official GitHub release. Tap Update now if a video stops playing — newer versions often fix breakage caused by YouTube's API changes.")
-                    }
+                    Text("The embedded Python 3.10 runtime supports yt-dlp through 2026.10.21. Update now verifies the compatible engine. Newer releases require Python 3.11 or later.")
                 }
 
                 Section {

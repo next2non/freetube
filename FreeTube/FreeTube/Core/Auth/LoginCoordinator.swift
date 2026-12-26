@@ -11,7 +11,7 @@ import OSLog
 ///   `SSID`, `APISID`) are present before storing the cookie header in Keychain.
 @available(iOS 17.0, *)
 @MainActor
-final class LoginCoordinator: NSObject, ObservableObject {
+final class LoginCoordinator: NSObject, ObservableObject, WKNavigationDelegate {
     enum State: Equatable {
         case idle
         case loading
@@ -54,96 +54,70 @@ final class LoginCoordinator: NSObject, ObservableObject {
     /// LOGIN_INFO, …) for the now-authenticated Google session.
     static let youTubeLandingURL = URL(string: "https://www.youtube.com/")!
 
-    func handleNavigation(to url: URL?, in webView: WKWebView) {
-        guard let url else {
-            log.debug("[login] handleNavigation called with nil url")
-            return
-        }
-        log.info("[login] nav → host=\(url.host ?? "?", privacy: .public) path=\(url.path, privacy: .public)")
-        if url.host?.contains(Self.signedInHostFragment) == true {
-            log.info("[login] reached youtube.com — entering verifying state, will read cookies")
-            state = .verifying
-            Task { await captureCookies(from: webView) }
-            return
-        }
-        if isPostSignInGoogleURL(url) {
-            log.info("[login] detected post-sign-in Google URL — bouncing to youtube.com to mint YT cookies")
-            webView.load(URLRequest(url: Self.youTubeLandingURL))
+    /// One web view and ephemeral cookie store for the entire presentation. SwiftUI can
+    /// remount its representable when returning from Mail; never start navigation again.
+    private(set) lazy var webView: WKWebView = {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let view = WKWebView(frame: .zero, configuration: configuration)
+        view.navigationDelegate = self
+        view.allowsBackForwardNavigationGestures = true
+        view.load(URLRequest(url: Self.startURL))
+        return view
+    }()
+    private var cookieCheckInProgress = false
+    private var hasRedirectedToYouTube = false
+    private var lastFinishedURL: URL?
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        lastFinishedURL = webView.url
+        handleNavigation(to: webView.url, in: webView)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        // If iOS actually terminates WebKit, restore its last page rather than starting
+        // from scratch. A Google challenge may still require restarting if it expired.
+        if let url = webView.url ?? lastFinishedURL {
+            webView.load(URLRequest(url: url))
         }
     }
 
-    /// Heuristic for "Google login completed, now on an account-management page". When we see
-    /// one of these, we know the credentials were accepted but the OAuth-style continue redirect
-    /// to youtube.com didn't happen for some reason — so we bounce manually.
-    private func isPostSignInGoogleURL(_ url: URL) -> Bool {
-        guard let host = url.host?.lowercased() else { return false }
-        if host == "myaccount.google.com" { return true }
-        if host == "accounts.google.com" {
-            // accounts.google.com/b/0/ManageAccount, /InteractiveLogin/CheckCookie, etc. show up
-            // after a successful interactive sign-in.
-            let path = url.path.lowercased()
-            return path.contains("manageaccount") || path.contains("checkcookie") || path.contains("/b/")
+    func handleNavigation(to url: URL?, in webView: WKWebView) {
+        guard let url, let host = url.host?.lowercased(), state != .succeeded else { return }
+        log.info("[login] navigation finished on host=\(host, privacy: .public)")
+        if host == "youtube.com" || host.hasSuffix(".youtube.com") {
+            guard !cookieCheckInProgress else { return }
+            cookieCheckInProgress = true
+            Task { await captureCookies(from: webView) }
+        } else if host == "myaccount.google.com",
+                  !hasRedirectedToYouTube {
+            // Only the actual account landing page is a safe post-login signal.
+            // CheckCookie and /b/ routes may belong to the verification challenge.
+            hasRedirectedToYouTube = true
+            webView.load(URLRequest(url: Self.youTubeLandingURL))
+        } else {
+            state = .awaitingCredentials
         }
-        return false
     }
 
     private func captureCookies(from webView: WKWebView) async {
-        // Cookies are written to the shared store asynchronously after navigation commits.
-        // Reading immediately on `didCommit` sometimes misses the freshest YT cookies, so we
-        // also re-check on `didFinish` — the coordinator gets both callbacks. To keep this
-        // method idempotent, only do the keychain write when we have the full required set.
-        let cookies = await webView.configuration.websiteDataStore.httpCookieStore.allCookies()
-        let ytCookies = cookies.filter { $0.domain.hasSuffix("youtube.com") || $0.domain.hasSuffix(".google.com") }
-        let presentNames = Set(ytCookies.map(\.name))
-        let missing = CookieStore.requiredCookieNames.subtracting(presentNames).sorted().joined(separator: ",")
-
-        // Count duplicates so we can confirm the dedup logic in CookieStore is actually firing.
-        let byName = Dictionary(grouping: ytCookies, by: \.name)
-        let duplicateNames = byName.filter { $0.value.count > 1 }
-        let duplicateSummary = duplicateNames
-            .map { "\($0.key)×\($0.value.count)" }
-            .sorted()
-            .joined(separator: ",")
-        let domainSet = Set(ytCookies.map(\.domain)).sorted().joined(separator: ",")
-
-        log.info("[login] captureCookies: total=\(cookies.count, privacy: .public) ytScoped=\(ytCookies.count, privacy: .public) presentRequired=\(CookieStore.requiredCookieNames.intersection(presentNames).count, privacy: .public)/\(CookieStore.requiredCookieNames.count, privacy: .public) missing=[\(missing, privacy: .public)] uniqueNames=\(byName.count, privacy: .public)")
-        log.info("[login] captureCookies domains: [\(domainSet, privacy: .public)]")
-        if !duplicateNames.isEmpty {
-            log.info("[login] captureCookies duplicates (will be deduped): [\(duplicateSummary, privacy: .public)]")
-        } else {
-            log.info("[login] captureCookies: no duplicate names — single-domain capture")
+        defer { cookieCheckInProgress = false }
+        let store = webView.configuration.websiteDataStore.httpCookieStore
+        // Cookies can arrive shortly after didFinish. Leave the page usable while waiting.
+        for attempt in 0..<5 {
+            let cookies = await store.allCookies()
+            guard let host = webView.url?.host?.lowercased(),
+                  host == "youtube.com" || host.hasSuffix(".youtube.com") else { return }
+            if let header = CookieStore.shared.makeHeader(from: cookies) {
+                state = .verifying
+                await session.signIn(with: header)
+                state = .succeeded
+                return
+            }
+            if attempt < 4 { try? await Task.sleep(for: .milliseconds(400)) }
         }
-
-        // Full per-cookie dump — name, domain, path, secure/httpOnly flags, value length.
-        // **Cookie values are never logged** (CLAUDE.md §5: cookies are sensitive, value bytes
-        // must not touch logs). The length is safe and helps us tell empty / placeholder
-        // cookies from real session ones.
-        let sorted = cookies.sorted { ($0.domain, $0.name) < ($1.domain, $1.name) }
-        log.info("[login] === full cookie inventory (\(sorted.count, privacy: .public)) ===")
-        for c in sorted {
-            let flags: [String] = [
-                c.isSecure ? "secure" : nil,
-                c.isHTTPOnly ? "httpOnly" : nil,
-                c.isSessionOnly ? "session" : nil
-            ].compactMap { $0 }
-            let flagText = flags.isEmpty ? "" : " flags=[\(flags.joined(separator: ","))]"
-            let scope = c.domain.hasSuffix("youtube.com")
-                ? "[yt]"
-                : (c.domain.hasSuffix("google.com") ? "[g]" : "[other]")
-            log.info("[login] cookie \(scope, privacy: .public) name=\(c.name, privacy: .public) domain=\(c.domain, privacy: .public) path=\(c.path, privacy: .public) valueLen=\(c.value.count, privacy: .public)\(flagText, privacy: .public)")
-        }
-        log.info("[login] === end cookie inventory ===")
-
-        guard let header = CookieStore.shared.makeHeader(from: cookies) else {
-            log.notice("[login] required cookie set incomplete — staying in verifying, waiting for next navigation callback")
-            // Stay in `.verifying` so the next navigation callback gets another shot — don't
-            // flip to `.failed` here. The user can still tap Cancel to abort.
-            return
-        }
-        log.info("[login] required cookies present, signing in (header length=\(header.count, privacy: .public))")
-        await session.signIn(with: header)
-        state = .succeeded
-        log.info("[login] sign-in succeeded — state=.succeeded")
+        state = .awaitingCredentials
+        log.notice("[login] waiting for completed sign-in")
     }
 
     /// Wipe WKWebView data store at sign-out time (called from `AccountViewModel.signOut`).

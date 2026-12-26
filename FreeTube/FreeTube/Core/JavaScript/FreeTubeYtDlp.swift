@@ -50,6 +50,7 @@ public nonisolated func freetube_yt_dlp(
     // and calls `loadPythonModule()`, which initializes Python, downloads yt-dlp on first run,
     // and (critically for us) runs `injectFakePopen` — replacing `subprocess.Popen` with the
     // package's ffmpeg-only `Pop` class. After this returns we own the splice point.
+    try await YtDlpRuntime.prepare()
     let ytdlp = try await YtDlp()
 
     // Splice point: now that `injectFakePopen` has run, layer our extension on top. Our
@@ -73,7 +74,7 @@ public nonisolated func freetube_yt_dlp(
     // the package so we can't call it directly; we replicate it by importing the Python yt_dlp
     // module ourselves and instantiating `yt_dlp.YoutubeDL(opts)`. Same result, same object.
     let yt_dlp_module = try Python.attemptImport("yt_dlp")
-    let ydl = yt_dlp_module.YoutubeDL(ydl_opts)
+    let ydl = try yt_dlp_module.YoutubeDL.throwing.dynamicallyCall(withArguments: [ydl_opts])
 
     // Step 5: actually run. yt-dlp's extractor chain will now find `deno` via our shim and
     // succeed at n-cipher solving — assuming the JS function yt-dlp extracts from player.js is
@@ -102,82 +103,35 @@ public nonisolated func freetube_yt_dlp(
 @available(iOS 17.0, *)
 public nonisolated func freetube_yt_dlp_extract_info(url: String) async throws -> PythonObject {
     let bridgeLog = AppLog(subsystem: "com.leshko.freetube", category: "FreeTubeYtDlp")
-    let ytdlpLog = AppLog(subsystem: "com.leshko.freetube", category: "ytdlp")
 
     bridgeLog.info("extract_info: about to await YtDlp() init")
-    let ytdlp = try await YtDlp()
+    try await YtDlpRuntime.prepare()
+    _ = try await YtDlp()
     bridgeLog.info("extract_info: YtDlp ready, installing JS bridge before extract_info")
     PythonJSBridge.install()
     bridgeLog.info("extract_info: JS bridge install complete; configuring ydl_opts")
 
-    // -------- Stderr redirection (NO Swift logger callback) --------
-    //
-    // Build 13 (with `makeLogger(_:)` Swift closure wired into ydl_opts.logger) hung at
-    // `YoutubeDL(opts)` init the moment yt-dlp emitted its first verbose line. The cause:
-    // PythonKit's `PythonInstanceMethod` (the glue `makeLogger` is built on) lives in the
-    // PythonKit SPM package and compiles with PythonKit's own optimization flags —
-    // **our app-target `SWIFT_OPTIMIZATION_LEVEL = -Onone` doesn't apply to SPM deps**.
-    // Under that combination the Python→Swift closure trampoline stalls.
-    //
-    // Workaround: don't cross the Python↔Swift boundary at all for log capture. Redirect
-    // Python's `sys.stderr` to a file inside our Logs directory, then tail that file from
-    // a Swift Task and forward new lines into `os.Logger`. Pure CPython on the Python
-    // side; pure Foundation FileHandle on the Swift side; no closure callbacks.
-    let logsDir = LogFileWriter.logsDirectory()
-    try? FileManager.default.createDirectory(at: logsDir, withIntermediateDirectories: true)
-    let stderrPath = logsDir.appendingPathComponent("ytdlp-stderr.log").path
-    try? FileManager.default.removeItem(atPath: stderrPath)
-    FileManager.default.createFile(atPath: stderrPath, contents: nil)
-
+    // Avoid the PythonKit Swift logging callback in the probe and avoid retaining
+    // signed media URLs in diagnostic logs. Restore the Python streams on every exit.
     let sys = try Python.attemptImport("sys")
     let builtinsModule = try Python.attemptImport("builtins")
-    // `buffering=1` = line-buffered. Each `\n` from Python flushes to the file
-    // immediately, so the tail task sees lines as soon as yt-dlp emits them.
-    sys.stderr = builtinsModule.open(stderrPath, "w", 1)
-    sys.stdout = sys.stderr
-    bridgeLog.info("extract_info: Python stdout/stderr redirected to \(stderrPath, privacy: .public)")
-
-    // Tail task — reads the stderr file every second, emits each new line into the
-    // `ytdlp` os.Logger category. `LogFileWriter` picks them up because they share the
-    // same `subsystem == com.leshko.freetube` predicate. Detached + `.utility` so the
-    // poll never competes with the Python interpreter for the calling cooperative-pool
-    // worker thread.
-    let tailTask = Task.detached(priority: .utility) {
-        // Open the FileHandle inside the task so its `FileHandle` reference doesn't
-        // need to cross the Sendable boundary — `FileHandle` isn't `Sendable`.
-        guard let handle = try? FileHandle(forReadingAtPath: stderrPath) else { return }
-        defer { try? handle.close() }
-        var carry = ""
-        while !Task.isCancelled {
-            try? await Task.sleep(for: .seconds(1))
-            let data = handle.availableData
-            if data.isEmpty { continue }
-            guard let chunk = String(data: data, encoding: .utf8) else { continue }
-            let combined = carry + chunk
-            // Hold back any trailing partial line so we don't split a log line at a
-            // poll boundary; emit it on the next pass when the newline arrives.
-            let lastNewline = combined.lastIndex(of: "\n")
-            let emit: Substring
-            if let lastNewline {
-                emit = combined[..<lastNewline]
-                carry = String(combined[combined.index(after: lastNewline)...])
-            } else {
-                emit = combined[...]
-                carry = ""
-                continue
-            }
-            for line in emit.split(separator: "\n") {
-                ytdlpLog.info("\(String(line), privacy: .public)")
-            }
-        }
+    let previousStderr = sys.stderr
+    let previousStdout = sys.stdout
+    let sink = builtinsModule.open("/dev/null", "w")
+    sys.stderr = sink
+    sys.stdout = sink
+    defer {
+        sys.stderr = previousStderr
+        sys.stdout = previousStdout
+        sink.close()
     }
 
     var opts = PythonObject([:] as [String: PythonObject])
     // Verbose so we see every extractor step in the redirected stderr. Removing
     // `quiet`/`no_warnings` overrides the defaults.
-    opts["verbose"] = true
-    opts["quiet"] = false
-    opts["no_warnings"] = false
+    opts["verbose"] = false
+    opts["quiet"] = true
+    opts["no_warnings"] = true
     opts["noplaylist"] = true
     opts["nocheckcertificate"] = true
     // Socket / HTTP timeout so a hung network leg throws a Python exception after ~30s
@@ -201,13 +155,9 @@ public nonisolated func freetube_yt_dlp_extract_info(url: String) async throws -
     bridgeLog.info("extract_info: importing yt_dlp module via Python.attemptImport")
     let yt_dlp_module = try Python.attemptImport("yt_dlp")
     bridgeLog.info("extract_info: yt_dlp imported, instantiating YoutubeDL (verbose, stderr→file)")
-    let ydl = yt_dlp_module.YoutubeDL(opts)
+    let ydl = try yt_dlp_module.YoutubeDL.throwing.dynamicallyCall(withArguments: [opts])
     bridgeLog.info("extract_info: YoutubeDL instantiated, calling extract_info(url, download=False)")
 
-    defer {
-        tailTask.cancel()
-        bridgeLog.info("extract_info: tail task cancelled")
-    }
     let result = try ydl.extract_info.throwing.dynamicallyCall(withArguments: [url, false])
     bridgeLog.info("extract_info: extract_info call returned, handing back to caller")
     return result

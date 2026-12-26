@@ -53,6 +53,7 @@ struct VideoMoreActionsMenu: View {
 
     @ViewBuilder
     private var menuContent: some View {
+        VideoDownloadButton(video: video)
         Button {
             if let url = watchURL { UIApplication.shared.open(url) }
         } label: {

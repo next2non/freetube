@@ -292,7 +292,14 @@ final class FetchViewModel {
                 .split(separator: "\n").first.map(String.init)?
                 .replacingOccurrences(of: "ERROR: ", with: "") ?? tail
         }
-        return raw
-            .split(separator: "\n").last.map(String.init) ?? "Couldn't read that URL."
+        let lines = raw.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        // A traceback includes source lines (e.g. "raise ImportError("), which
+        // are not useful diagnostics. Prefer the actual Python exception.
+        if let exception = lines.last(where: {
+            $0.hasPrefix("ImportError:") || $0.hasPrefix("ModuleNotFoundError:") ||
+            $0.hasPrefix("RuntimeError:") || $0.hasPrefix("ValueError:")
+        }) { return exception }
+        return lines.last(where: { !$0.hasPrefix("raise ") && !$0.isEmpty })
+            ?? "Couldn't read that URL."
     }
 }

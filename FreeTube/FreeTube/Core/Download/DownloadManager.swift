@@ -624,7 +624,7 @@ final class DownloadManager: TemporaryDownloading {
         let template = input.appendingPathComponent("media.%(format_id)s.%(ext)s").path
         let argv = ["--ignore-config", "--no-playlist", "--no-simulate", "--no-check-certificates",
                     "--socket-timeout", "20", "--no-progress", "--ffmpeg-location", "/dev/null/no-ffmpeg",
-                    "--concurrent-fragments", String(max(1, min(16, preferences.concurrentFragments))),
+                    "--fixup", "never", "--hls-prefer-native", "--concurrent-fragments", String(max(1, min(16, preferences.concurrentFragments))),
                     "-f", Self.formatString(for: quality), "-o", template,
                     "https://www.youtube.com/watch?v=\(video.id)"]
         try await PythonRunner.shared.run(argv: argv, progress: { [weak self] dict in

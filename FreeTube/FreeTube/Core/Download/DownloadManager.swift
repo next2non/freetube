@@ -459,7 +459,7 @@ final class DownloadManager: TemporaryDownloading {
                     // Combined files are fastest to save and need no mux. If they fail, try
                     // separate tracks and finally HLS. Audio-only uses actual audio tracks.
                     let direct = source.direct(quality: quality)
-                    let ordered = direct.filter { $0.kind != .hls }
+                    let ordered = direct.filter { $0.kind != .hls } + direct.filter { $0.kind == .hls }
                     for stream in ordered.prefix(5) where attempted.insert(stream).inserted {
                         try Task.checkCancellation()
                         do {
@@ -476,7 +476,8 @@ final class DownloadManager: TemporaryDownloading {
                             break
                         } catch {
                             lastError = error
-                            log.notice("direct file candidate failed: \(error.localizedDescription, privacy: .private)")
+                            let detail = error as NSError
+                            log.notice("direct candidate failed domain=\(detail.domain, privacy: .public) code=\(detail.code, privacy: .public)")
                         }
                     }
                     if !complete && quality != .audioOnly {
@@ -494,12 +495,12 @@ final class DownloadManager: TemporaryDownloading {
                                     try? FileManager.default.removeItem(at: aFile)
                                 }
                                 do {
-                                    phaseByVideoID[video.id] = "video + audio"
-                                    async let videoTransfer: Void = downloadStream(from: v.url, userAgent: v.userAgent, to: vFile,
+                                    phaseByVideoID[video.id] = "video"
+                                    try await downloadStream(from: v.url, userAgent: v.userAgent, to: vFile,
                                                              videoID: video.id, snapshotID: snapshotID, title: video.title)
-                                    async let audioTransfer: Void = downloadStream(from: a.url, userAgent: a.userAgent, to: aFile,
-                                                             videoID: video.id, snapshotID: snapshotID, title: video.title, parallelism: 1)
-                                    _ = try await (videoTransfer, audioTransfer)
+                                    phaseByVideoID[video.id] = "audio"
+                                    try await downloadStream(from: a.url, userAgent: a.userAgent, to: aFile,
+                                                             videoID: video.id, snapshotID: snapshotID, title: video.title)
                                     phaseByVideoID[video.id] = "muxing"
                                     progressByVideoID.removeValue(forKey: video.id)
                                     try await muxToDestination(video: vFile, audio: aFile, destination: output)
@@ -508,23 +509,11 @@ final class DownloadManager: TemporaryDownloading {
                                     break
                                 } catch {
                                     lastError = error
-                                    log.notice("split-track download failed: \(error.localizedDescription, privacy: .private)")
+                                    let detail = error as NSError
+                                    log.notice("split-track failed domain=\(detail.domain, privacy: .public) code=\(detail.code, privacy: .public)")
                                 }
                             }
                             if complete { break }
-                        }
-                    }
-                    if !complete && quality != .audioOnly {
-                        for stream in direct.filter({ $0.kind == .hls }).prefix(2) where attempted.insert(stream).inserted {
-                            try Task.checkCancellation()
-                            do {
-                                try? FileManager.default.removeItem(at: output)
-                                phaseByVideoID[video.id] = "stream"
-                                try await saveHLS(stream, to: output)
-                                guard await Self.isPlayableFile(output, quality: quality) else { throw TransferError.invalidMedia }
-                                complete = true
-                                break
-                            } catch { lastError = error }
                         }
                     }
                     if complete { break }
@@ -567,9 +556,9 @@ final class DownloadManager: TemporaryDownloading {
             return destination
         } catch {
             if !Task.isCancelled {
+                let detail = error as NSError
                 let failure = (error as? TransferError)?.localizedDescription
-                    ?? (error as? MediaFileTransfer.Failure)?.localizedDescription
-                    ?? "Download failed during media extraction or assembly. Try another format or check the connection."
+                    ?? "Download failed (\(detail.domain), code \(detail.code)). Try another video or share the latest diagnostic log."
                 publish(snapshot: DownloadTaskSnapshot(id: snapshotID, videoID: video.id, title: video.title,
                                                         state: .failed(failure), createdAt: createdAt))
                 log.error("download failed: \(error.localizedDescription, privacy: .private)")
@@ -612,6 +601,7 @@ final class DownloadManager: TemporaryDownloading {
         args += ["-i", stream.url.absoluteString, "-map", "0:v:0", "-map", "0:a:0",
                  "-c", "copy", "-movflags", "+faststart", output.path]
         let exit = await FFmpegRunner.shared.run(args)
+        log.notice("HLS remux exit=\(exit, privacy: .public)")
         guard exit == 0 else { throw TransferError.invalidMedia }
     }
 
@@ -624,7 +614,7 @@ final class DownloadManager: TemporaryDownloading {
         let template = input.appendingPathComponent("media.%(format_id)s.%(ext)s").path
         let argv = ["--ignore-config", "--no-playlist", "--no-simulate", "--no-check-certificates",
                     "--socket-timeout", "20", "--no-progress", "--ffmpeg-location", "/dev/null/no-ffmpeg",
-                    "--fixup", "never", "--hls-prefer-native", "--concurrent-fragments", String(max(1, min(16, preferences.concurrentFragments))),
+                    "--concurrent-fragments", String(max(1, min(16, preferences.concurrentFragments))),
                     "-f", Self.formatString(for: quality), "-o", template,
                     "https://www.youtube.com/watch?v=\(video.id)"]
         try await PythonRunner.shared.run(argv: argv, progress: { [weak self] dict in
@@ -654,8 +644,40 @@ final class DownloadManager: TemporaryDownloading {
         if quality != .audioOnly,
            let v = candidates.first(where: { $0.pathExtension.lowercased() == "mp4" }),
            let a = candidates.first(where: { $0.pathExtension.lowercased() == "m4a" }) {
-            try await muxToDestination(video: v, audio: a, destination: output)
-            return
+            do {
+                try await muxToDestination(video: v, audio: a, destination: output)
+                if await Self.isPlayableFile(output, quality: quality) { return }
+            } catch {
+                try Task.checkCancellation()
+                log.notice("standard extractor mux failed")
+            }
+        }
+
+        // An extractor can return a valid Opus/WebM file which AVPlayer cannot open
+        // directly. Use already-downloaded files; do not repeat network requests.
+        let otherMedia = files.filter {
+            ["webm", "opus", "ogg", "aac", "mp3", "mkv", "ts"].contains($0.pathExtension.lowercased())
+        }.filter {
+            ((try? $0.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) > 0
+        }
+        for file in otherMedia.prefix(2) {
+            try Task.checkCancellation()
+            var args = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-i", file.path]
+            if quality == .audioOnly {
+                args += ["-vn", "-map", "0:a:0", "-c:a", "aac", "-b:a", "160k"]
+            } else if let v = candidates.first(where: { $0.pathExtension.lowercased() == "mp4" }),
+                      let tracks = try? await AVURLAsset(url: v).loadTracks(withMediaType: .video), !tracks.isEmpty {
+                args += ["-i", v.path, "-map", "1:v:0", "-map", "0:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "160k"]
+            } else {
+                args += ["-map", "0:v:0", "-map", "0:a:0", "-c:v", "h264_videotoolbox", "-b:v", "4M", "-c:a", "aac", "-b:a", "160k"]
+            }
+            args += ["-movflags", "+faststart", output.path]
+            try? FileManager.default.removeItem(at: output)
+            phaseByVideoID[video.id] = "muxing"
+            let exit = await FFmpegRunner.shared.run(args)
+            try Task.checkCancellation()
+            log.notice("local extractor format conversion exit=\(exit, privacy: .public)")
+            if exit == 0, await Self.isPlayableFile(output, quality: quality) { return }
         }
         throw TransferError.noMedia
     }
@@ -754,10 +776,13 @@ final class DownloadManager: TemporaryDownloading {
     // MARK: - Direct transfer
 
     private func downloadStream(from url: URL, userAgent: String?, to destination: URL,
-                                videoID: String, snapshotID: String, title: String, parallelism: Int? = nil) async throws {
+                                videoID: String, snapshotID: String, title: String) async throws {
         try? FileManager.default.removeItem(at: destination)
-        try await MediaFileTransfer.fetch(url: url, userAgent: userAgent, destination: destination,
-                                          parallelism: parallelism ?? preferences.concurrentFragments) { [weak self] written, expected in
+        var request = URLRequest(url: url, timeoutInterval: 30)
+        if let userAgent { request.setValue(userAgent, forHTTPHeaderField: "User-Agent") }
+        // Foundation streams into a temporary file on its own I/O queue, instead of
+        // appending byte-by-byte on the main actor. Publish progress without retaining URLs.
+        let delegate = MediaDownloadProgress { [weak self] written, expected in
             Task { @MainActor in
                 guard let self, case .some(.downloading) = self.tasks[snapshotID]?.state else { return }
                 self.handleProgress(status: "downloading", downloaded: Int(clamping: written),
@@ -766,6 +791,26 @@ final class DownloadManager: TemporaryDownloading {
                                     snapshotID: snapshotID, videoID: videoID, videoTitle: title)
             }
         }
+        let (temporary, response) = try await URLSession.shared.download(for: request, delegate: delegate)
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        try Task.checkCancellation()
+        guard let http = response as? HTTPURLResponse else { throw TransferError.invalidMedia }
+        guard http.statusCode == 200 || http.statusCode == 206 else { throw TransferError.http(http.statusCode) }
+        let mime = http.mimeType?.lowercased() ?? ""
+        guard !mime.hasPrefix("text/"), !mime.contains("json"), !mime.contains("mpegurl") else {
+            throw TransferError.invalidMedia
+        }
+        let size = (try temporary.resourceValues(forKeys: [.fileSizeKey])).fileSize ?? 0
+        guard size > 0, http.expectedContentLength <= 0 || Int64(size) == http.expectedContentLength else {
+            throw TransferError.incomplete
+        }
+        // A 206 is usable only if it actually represents the entire resource.
+        if http.statusCode == 206 {
+            guard let range = http.value(forHTTPHeaderField: "Content-Range"),
+                  range == "bytes 0-\(size - 1)/\(size)" else { throw TransferError.incomplete }
+        }
+        try FileManager.default.moveItem(at: temporary, to: destination)
+        log.info("direct transfer wrote \(size, privacy: .public) bytes")
     }
 
     // MARK: - Muxing (direct ffmpeg call, no Python)
@@ -993,9 +1038,9 @@ final class DownloadManager: TemporaryDownloading {
     /// DASH-split streams, so the split clause kicks in and our ffmpeg mux joins them.
     ///
     private static func formatString(for quality: VideoQuality) -> String {
-        if quality == .audioOnly { return "bestaudio[ext=m4a]" }
+        if quality == .audioOnly { return "bestaudio[ext=m4a]/bestaudio" }
         let cap = quality.heightCap ?? 1080
-        return "best[height<=\(cap)][ext=mp4]/best[ext=mp4]/(bestvideo[height<=\(cap)][ext=mp4],bestaudio[ext=m4a])/(bestvideo[ext=mp4],bestaudio[ext=m4a])"
+        return "best[height<=\(cap)][ext=mp4]/best[ext=mp4]/(bestvideo[height<=\(cap)][ext=mp4],bestaudio[ext=m4a])/(bestvideo[ext=mp4],bestaudio[ext=m4a])/(bestvideo[height<=\(cap)][ext=mp4],bestaudio)/best[height<=\(cap)]/best"
     }
 
     // MARK: - Networking gate + snapshots

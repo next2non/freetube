@@ -8,12 +8,13 @@
 
 /* Begin PBXBuildFile section */
 		AC591D782FB9E26E009EE538 /* YouTubeKit in Frameworks */ = {isa = PBXBuildFile; productRef = AC591D772FB9E26E009EE538 /* YouTubeKit */; };
-		AC591D892FB9E2BE009EE538 /* YoutubeDL in Frameworks */ = {isa = PBXBuildFile; productRef = AC591D882FB9E2BE009EE538 /* YoutubeDL */; };
+		AC591D892FB9E2BE009EE538 /* PythonKit in Frameworks */ = {isa = PBXBuildFile; productRef = AC591D882FB9E2BE009EE538 /* PythonKit */; };
 		AC591DA82FB9E35C009EE538 /* Kingfisher in Frameworks */ = {isa = PBXBuildFile; productRef = AC591DA72FB9E35C009EE538 /* Kingfisher */; };
 		AC591DAB2FB9E36D009EE538 /* KeychainAccess in Frameworks */ = {isa = PBXBuildFile; productRef = AC591DAA2FB9E36D009EE538 /* KeychainAccess */; };
 		AC591E152FB9F181009EE538 /* LNPopupUI-Static in Frameworks */ = {isa = PBXBuildFile; productRef = AC591E142FB9F181009EE538 /* LNPopupUI-Static */; };
 		AC591F022FB9F300009EE538 /* FFmpeg-iOS-Support in Frameworks */ = {isa = PBXBuildFile; productRef = AC591F012FB9F300009EE538 /* FFmpeg-iOS-Support */; };
 		AC5924CE2FBB5F2B009EE538 /* SwimplyPlayIndicator in Frameworks */ = {isa = PBXBuildFile; productRef = AC5924CD2FBB5F2B009EE538 /* SwimplyPlayIndicator */; };
+        FEE17A000000000000000003 /* FFmpeg-iOS-Lame in Frameworks */ = {isa = PBXBuildFile; productRef = FEE17A000000000000000002 /* FFmpeg-iOS-Lame */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -49,7 +50,8 @@
 				AC591E152FB9F181009EE538 /* LNPopupUI-Static in Frameworks */,
 				AC591DAB2FB9E36D009EE538 /* KeychainAccess in Frameworks */,
 				AC591DA82FB9E35C009EE538 /* Kingfisher in Frameworks */,
-				AC591D892FB9E2BE009EE538 /* YoutubeDL in Frameworks */,
+				AC591D892FB9E2BE009EE538 /* PythonKit in Frameworks */,
+                FEE17A000000000000000003 /* FFmpeg-iOS-Lame in Frameworks */,
 				AC591D782FB9E26E009EE538 /* YouTubeKit in Frameworks */,
 				AC591F022FB9F300009EE538 /* FFmpeg-iOS-Support in Frameworks */,
 				AC5924CE2FBB5F2B009EE538 /* SwimplyPlayIndicator in Frameworks */,
@@ -96,7 +98,8 @@
 			name = FreeTube;
 			packageProductDependencies = (
 				AC591D772FB9E26E009EE538 /* YouTubeKit */,
-				AC591D882FB9E2BE009EE538 /* YoutubeDL */,
+				AC591D882FB9E2BE009EE538 /* PythonKit */,
+                FEE17A000000000000000002 /* FFmpeg-iOS-Lame */,
 				AC591DA72FB9E35C009EE538 /* Kingfisher */,
 				AC591DAA2FB9E36D009EE538 /* KeychainAccess */,
 				AC591E142FB9F181009EE538 /* LNPopupUI-Static */,
@@ -135,7 +138,8 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				AC591D762FB9E26E009EE538 /* XCRemoteSwiftPackageReference "YouTubeKit" */,
-				AC591D872FB9E2BE009EE538 /* XCRemoteSwiftPackageReference "YoutubeDL-iOS" */,
+				AC591D872FB9E2BE009EE538 /* XCRemoteSwiftPackageReference "PythonKit" */,
+                FEE17A000000000000000001 /* XCRemoteSwiftPackageReference "FFmpeg-iOS-Lame" */,
 				AC591DA62FB9E35C009EE538 /* XCRemoteSwiftPackageReference "Kingfisher" */,
 				AC591DA92FB9E36D009EE538 /* XCRemoteSwiftPackageReference "keychainaccess" */,
 				AC591E132FB9F181009EE538 /* XCRemoteSwiftPackageReference "LNPopupUI" */,
@@ -302,12 +306,12 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 22;
+				CURRENT_PROJECT_VERSION = 23;
 				DEVELOPMENT_TEAM = 2Z797QJNH7;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = FreeTube/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = FreeTube;
+				INFOPLIST_KEY_CFBundleDisplayName = "FreeTube Lab";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
@@ -327,7 +331,7 @@
 					"$(inherited)",
 					"-ObjC",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.leshko.freetube;
+				PRODUCT_BUNDLE_IDENTIFIER = com.leshko.freetube.experimental;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -349,13 +353,13 @@
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 22;
+				CURRENT_PROJECT_VERSION = 23;
 				DEVELOPMENT_TEAM = 2Z797QJNH7;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_TESTABILITY = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = FreeTube/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = FreeTube;
+				INFOPLIST_KEY_CFBundleDisplayName = "FreeTube Lab";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
@@ -375,7 +379,7 @@
 					"$(inherited)",
 					"-ObjC",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = com.leshko.freetube;
+				PRODUCT_BUNDLE_IDENTIFIER = com.leshko.freetube.experimental;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
@@ -423,12 +427,12 @@
 				kind = branch;
 			};
 		};
-		AC591D872FB9E2BE009EE538 /* XCRemoteSwiftPackageReference "YoutubeDL-iOS" */ = {
+		AC591D872FB9E2BE009EE538 /* XCRemoteSwiftPackageReference "PythonKit" */ = {
 			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/kewlbear/YoutubeDL-iOS.git";
+			repositoryURL = "https://github.com/pvieito/PythonKit.git";
 			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 0.0.9;
+				kind = exactVersion;
+				version = 0.5.1;
 			};
 		};
 		AC591DA62FB9E35C009EE538 /* XCRemoteSwiftPackageReference "Kingfisher" */ = {
@@ -471,6 +475,14 @@
 				minimumVersion = 1.2.0;
 			};
 		};
+        FEE17A000000000000000001 /* XCRemoteSwiftPackageReference "FFmpeg-iOS-Lame" */ = {
+            isa = XCRemoteSwiftPackageReference;
+            repositoryURL = "https://github.com/kewlbear/FFmpeg-iOS-Lame";
+            requirement = {
+                kind = revision;
+                revision = 1808fa5a1263c5e216646cd8421fc7dcb70520cc;
+            };
+        };
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -479,10 +491,10 @@
 			package = AC591D762FB9E26E009EE538 /* XCRemoteSwiftPackageReference "YouTubeKit" */;
 			productName = YouTubeKit;
 		};
-		AC591D882FB9E2BE009EE538 /* YoutubeDL */ = {
+		AC591D882FB9E2BE009EE538 /* PythonKit */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = AC591D872FB9E2BE009EE538 /* XCRemoteSwiftPackageReference "YoutubeDL-iOS" */;
-			productName = YoutubeDL;
+			package = AC591D872FB9E2BE009EE538 /* XCRemoteSwiftPackageReference "PythonKit" */;
+			productName = PythonKit;
 		};
 		AC591DA72FB9E35C009EE538 /* Kingfisher */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -509,6 +521,11 @@
 			package = AC5924CC2FBB5F2B009EE538 /* XCRemoteSwiftPackageReference "SwimplyPlayIndicator" */;
 			productName = SwimplyPlayIndicator;
 		};
+        FEE17A000000000000000002 /* FFmpeg-iOS-Lame */ = {
+            isa = XCSwiftPackageProductDependency;
+            package = FEE17A000000000000000001 /* XCRemoteSwiftPackageReference "FFmpeg-iOS-Lame" */;
+            productName = "FFmpeg-iOS-Lame";
+        };
 /* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = AC591D1B2FB9BEE5009EE538 /* Project object */;

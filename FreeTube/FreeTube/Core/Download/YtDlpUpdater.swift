@@ -2,7 +2,6 @@ import Foundation
 import Observation
 import OSLog
 import PythonKit
-import YoutubeDL
 
 @available(iOS 17.0, *)
 @Observable
@@ -49,14 +48,13 @@ final class YtDlpUpdater {
 
         do {
             let versions = try await PythonRunner.shared.runIsolated { () -> EngineVersions in
-                try await YtDlpRuntime.prepare()
-                _ = try await YtDlp()
+                try YtDlpRuntime.prepare()
                 let module = try Python.attemptImport("yt_dlp.version")
                 guard let current = String(module.__version__), current == YtDlpRuntime.version else {
                     throw YtDlpRuntime.RuntimeError.versionMismatch
                 }
                 let sys = try Python.attemptImport("sys")
-                let python = String(sys.version).map { String($0.split(separator: " ").first ?? "") } ?? "3.10"
+                let python = String(sys.version).map { String($0.split(separator: " ").first ?? "") } ?? "3.13"
                 return EngineVersions(ytDlp: current, python: python)
             }
             let loaded = versions.ytDlp

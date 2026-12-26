@@ -7,7 +7,6 @@ import OSLog
 import PythonKit
 import SwiftData
 import UIKit
-import YoutubeDL
 
 /// Runs every Python / yt-dlp call on a single dedicated background thread, off the main actor.
 ///
@@ -58,7 +57,7 @@ actor PythonRunner {
     /// (e.g. `YtDlpUpdater`'s version read) through the same FIFO — without it, two paths
     /// calling `Python.attemptImport` from different cooperative-pool workers would race
     /// CPython's interpreter state and crash with `_PyTuple_FromArray` / `init_fs_encoding`.
-    private typealias Job = @Sendable () async -> Void
+    private typealias Job = @Sendable () -> Void
 
     private var highPriority: [Job] = []
     private var lowPriority: [Job] = []
@@ -86,7 +85,7 @@ actor PythonRunner {
             let job: Job = {
                 log.info("[PythonRunner.run] job starting freetube_yt_dlp")
                 do {
-                    try await freetube_yt_dlp(argv: argv, progress: progress, log: ytLog)
+                    try YtDlpRuntime.withInterpreter { try freetube_yt_dlp(argv: argv, progress: progress, log: ytLog) }
                     log.info("[PythonRunner.run] job completed")
                     continuation.resume()
                 } catch {
@@ -119,14 +118,14 @@ actor PythonRunner {
     ///
     /// Same execution context as `run(argv:)`: a `Task.detached(priority: .utility)`
     /// inside `pump()`. Don't put SwiftUI / main-actor work in here — only Python.
-    func runIsolated<T: Sendable>(_ work: @Sendable @escaping () async throws -> T) async throws -> T {
+    func runIsolated<T: Sendable>(_ work: @Sendable @escaping () throws -> T) async throws -> T {
         log.info("[PythonRunner.runIsolated] enqueue (queue high=\(self.highPriority.count, privacy: .public) low=\(self.lowPriority.count, privacy: .public) isRunning=\(self.isRunning, privacy: .public))")
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<T, Error>) in
             let log = self.log
             let job: Job = {
                 log.info("[PythonRunner.runIsolated] job starting work closure")
                 do {
-                    let result = try await work()
+                    let result = try YtDlpRuntime.withInterpreter(work)
                     log.info("[PythonRunner.runIsolated] work returned successfully")
                     continuation.resume(returning: result)
                 } catch {
@@ -199,7 +198,7 @@ actor PythonRunner {
             // run it on the cooperative pool and wait for completion before pulling the
             // next item. Strict serialization — never two Python interpreters at once.
             let task = Task.detached(priority: .utility) {
-                await job()
+                job()
             }
             _ = await task.value
             log.info("[PythonRunner.pump] ticket #\(n, privacy: .public) finished; next…")
@@ -624,7 +623,7 @@ final class DownloadManager: TemporaryDownloading {
         let template = input.appendingPathComponent("media.%(format_id)s.%(ext)s").path
         let argv = ["--ignore-config", "--no-playlist", "--no-simulate", "--no-check-certificates",
                     "--socket-timeout", "20", "--no-progress", "--ffmpeg-location", "/dev/null/no-ffmpeg",
-                    "--concurrent-fragments", String(max(1, min(16, preferences.concurrentFragments))),
+                    "--fixup", "never", "--hls-prefer-native", "--concurrent-fragments", String(max(1, min(16, preferences.concurrentFragments))),
                     "-f", Self.formatString(for: quality), "-o", template,
                     "https://www.youtube.com/watch?v=\(video.id)"]
         try await PythonRunner.shared.run(argv: argv, progress: { [weak self] dict in

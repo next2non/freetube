@@ -17,7 +17,7 @@ import Foundation
 @available(iOS 17.0, *)
 nonisolated enum EJSResources {
     /// Upstream `yt-dlp-ejs` version these JS files came from. Pulled from PyPI 2026-05-19.
-    static let version = "0.8.0"
+    static let version = "0.9.0"
 
     /// Returns the contents of `core.min.js` (the N/SIG challenge solver).
     static func core() throws -> String {

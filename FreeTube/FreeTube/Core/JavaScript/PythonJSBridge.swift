@@ -1,7 +1,6 @@
 import Foundation
 import OSLog
 import PythonKit
-import PythonSupport
 
 /// Glue that wires `JavaScriptCore` into the embedded yt-dlp Python runtime so YouTube's
 /// N/SIG challenges (the obfuscated functions in player.js that protect stream URLs) get
@@ -55,10 +54,14 @@ nonisolated enum PythonJSBridge {
     /// idempotent monkey-patches via a sentinel attribute).
     static func install() {
         installEvalJSBuiltin()
-        installEJSPackageShim()
         installRuntimeStub()
         installPopenExtension()
-        log.info("PythonJSBridge installed (eval_js + yt_dlp_ejs shim + deno stub + Popen ext)")
+        log.info("PythonJSBridge installed (eval_js + bundled EJS package + runtime adapter)")
+    }
+
+    private static func runSimpleString(_ source: String) {
+        do { try YtDlpRuntime.runCode(source) }
+        catch { log.error("JS bridge initialization failed") }
     }
 
     // MARK: - 1. eval_js builtin
@@ -72,7 +75,7 @@ nonisolated enum PythonJSBridge {
     /// one inside the evaluation scope.
     private static func installEvalJSBuiltin() {
         let evalJS = PythonFunction { (args: PythonObject) -> PythonConvertible in
-            guard let code = String(args[0]) else {
+            guard let code = String(args) else {
                 let builtins = Python.import("builtins")
                 let err = builtins.TypeError("eval_js: first argument must be a string")
                 throw PythonError.exception(err, traceback: nil)
@@ -225,7 +228,7 @@ nonisolated enum PythonJSBridge {
             path = _determine_runtime_path(self._path, 'deno')
             return JsRuntimeInfo(
                 name='deno', path=path,
-                version='2.0.0', version_tuple=(2, 0, 0),
+                version='2.3.0', version_tuple=(2, 3, 0),
                 supported=True,
             )
 

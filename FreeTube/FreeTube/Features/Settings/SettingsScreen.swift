@@ -122,7 +122,7 @@ struct SettingsScreen: View {
                 } header: {
                     Text(verbatim: "yt-dlp")
                 } footer: {
-                    Text("The embedded Python 3.10 runtime supports yt-dlp through 2026.10.21. Update now verifies the installed compatible engine and checks GitHub for the latest release. Newer releases require Python 3.11 or later and an updated bundled JavaScript solver.")
+                    Text("Experimental engine: Python 3.13, yt-dlp 2026.12.12 and upstream EJS 0.9.0. Update verifies the bundled version and checks GitHub. New engine versions require a rebuilt IPA until runtime compatibility is verified.")
                 }
 
                 Section {

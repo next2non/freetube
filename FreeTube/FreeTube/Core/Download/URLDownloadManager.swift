@@ -87,9 +87,10 @@ final class URLDownloadManager {
         // orchestration to the main thread. `execute` and the helpers it calls are all
         // `nonisolated` — they hop back to main only via `await updateState(...)` for
         // the few `@Observable jobs[key]` writes.
+        let fragments = max(1, min(16, preferences.concurrentFragments))
         let task = Task.detached(priority: .utility) { [weak self] in
             guard let self else { throw FetchError.missingURL }
-            return try await self.execute(media: media, video: video, audio: audio, conversion: conversion, key: key)
+            return try await self.execute(media: media, video: video, audio: audio, conversion: conversion, key: key, fragments: fragments)
         }
         taskHandles[key] = task
 
@@ -263,14 +264,13 @@ final class URLDownloadManager {
 
     // MARK: - Execution
 
-    private nonisolated func execute(media: RemoteMedia, video: RemoteFormat?, audio: RemoteFormat?, conversion: ConversionOptions, key: String) async throws -> URL {
+    private nonisolated func execute(media: RemoteMedia, video: RemoteFormat?, audio: RemoteFormat?, conversion: ConversionOptions, key: String, fragments: Int) async throws -> URL {
         let fetchDir = Self.fetchDirectory()
         try FileManager.default.createDirectory(at: fetchDir, withIntermediateDirectories: true)
         let baseName = Self.uniqueBaseName(media: media, originalURL: key)
         let staging = FileManager.default.temporaryDirectory.appendingPathComponent("FreeTubeLink-\(UUID())", isDirectory: true)
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: staging) }
-        let fragments = max(1, min(16, preferences.concurrentFragments))
 
         // Resolve the three cases the public-API doc-comment enumerates. After this block,
         // `mode` carries everything `execute` needs to dispatch without re-doing the

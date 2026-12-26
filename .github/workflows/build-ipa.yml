@@ -1,9 +1,9 @@
-name: Build FreeTube IPA
+name: Build FreeTube Lab IPA (Python 3.13)
 
 on:
   workflow_dispatch:
   push:
-    branches: [ios27-fix]
+    branches: [experimental-modern-engine]
 
 permissions:
   contents: read
@@ -57,6 +57,7 @@ jobs:
           from pathlib import Path
           pins = {p["identity"]: p["state"].get("version", "") for p in
                   json.loads(Path("diagnostics/Package.resolved").read_text())["pins"]}
+          assert "python-ios" not in pins and "youtubedl-ios" not in pins, pins
           assert pins.get("lnpopupui") == "4.0.6", pins
           assert tuple(map(int, pins["lnpopupcontroller"].split("."))) >= (4, 6, 6), pins
           print("Resolved iOS 27 popup dependency versions:", pins["lnpopupui"], pins["lnpopupcontroller"])
@@ -66,9 +67,21 @@ jobs:
         run: |
           set -euo pipefail
           engine=FreeTube/FreeTube/yt-dlp-compatible.zip
-          curl --fail --location --retry 3 https://github.com/yt-dlp/yt-dlp/releases/download/2026.10.21/yt-dlp -o "$engine"
-          echo "b7af77f686e95f7845ce8d09d21957718febb8b48b30555adb9dd2292ad7bf14  $engine" | shasum -a 256 -c -
+          curl --fail --location --retry 3 https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp -o "$engine"
+          echo "64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf  $engine" | shasum -a 256 -c -
           python3 -m zipfile --test "$engine"
+
+      - name: Fetch and verify modern Python and EJS
+        run: |
+          set -euo pipefail
+          mkdir -p modern-runtime
+          curl --fail --location --retry 3 https://github.com/beeware/Python-Apple-support/releases/download/3.13-b20/Python-3.13-iOS-support.b20.tar.gz -o modern-runtime/python.tar.gz
+          echo "817b564fc4cc89be39ae1b165c8e1840efcbbfa3dfdd4e66dc2937319ce229a5  modern-runtime/python.tar.gz" | shasum -a 256 -c -
+          mkdir modern-runtime/support
+          tar -xzf modern-runtime/python.tar.gz -C modern-runtime/support
+          curl --fail --location --retry 3 https://github.com/yt-dlp/ejs/releases/download/0.9.0/yt_dlp_ejs-0.9.0-py3-none-any.whl -o modern-runtime/ejs.whl
+          echo "26645e3c6ef8cf9fe1ecd99fbbc56c4e2571ee00d0e405bf042b8ceeed55659b  modern-runtime/ejs.whl" | shasum -a 256 -c -
+          python3 -m zipfile --test modern-runtime/ejs.whl
 
       - name: Build unsigned arm64 app
         run: |
@@ -88,6 +101,26 @@ jobs:
             DEVELOPMENT_TEAM="" \
             DEBUG_INFORMATION_FORMAT=dwarf-with-dsym \
             build 2>&1 | tee diagnostics/build.log
+
+      - name: Embed modern Python runtime and validate extensions
+        run: |
+          set -euo pipefail
+          python3 scripts/package-python-runtime.py modern-runtime/support "$APP" modern-runtime/ejs.whl | tee diagnostics/python-runtime.txt
+          # Validate the EJS wheel and engine using the runner's Python if it is >=3.11;
+          # this checks the package versions, not device-side Python initialization.
+          python3 - <<'PY'
+          import os, sys
+          from pathlib import Path
+          app = Path(os.environ["APP"])
+          sys.path[:0] = [str(app / "python-packages"), str(app / "yt-dlp-compatible.zip")]
+          from yt_dlp.version import __version__
+          import yt_dlp_ejs
+          from yt_dlp_ejs.yt.solver import core, lib
+          assert __version__ == "2026.12.12"
+          assert yt_dlp_ejs.version == "0.9.0"
+          assert core() and lib()
+          print("Verified engine and EJS versions:", __version__, yt_dlp_ejs.version)
+          PY
 
       - name: Validate payload and inspect linked frameworks
         run: |
@@ -131,16 +164,16 @@ jobs:
           set -euo pipefail
           mkdir -p Payload
           ditto "$APP" Payload/FreeTube.app
-          ditto -c -k --keepParent Payload FreeTube.ipa
-          unzip -tq FreeTube.ipa
-          shasum -a 256 FreeTube.ipa | tee diagnostics/FreeTube.ipa.sha256
+          ditto -c -k --keepParent Payload FreeTube-Lab.ipa
+          unzip -tq FreeTube-Lab.ipa
+          shasum -a 256 FreeTube-Lab.ipa | tee diagnostics/FreeTube-Lab.ipa.sha256
           # This is unsigned. Sign the app and any nested frameworks with your sideload tool.
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: FreeTube-IPA
-          path: FreeTube.ipa
+          name: FreeTube-Lab-IPA
+          path: FreeTube-Lab.ipa
           if-no-files-found: error
 
       - name: Upload diagnostics

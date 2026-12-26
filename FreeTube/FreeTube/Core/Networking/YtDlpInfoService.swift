@@ -24,7 +24,7 @@ final class YtDlpInfoService: Sendable {
             log.info("[probe] calling PythonRunner.runIsolated…")
             let media = try await PythonRunner.shared.runIsolated { [log] () -> RemoteMedia in
                 log.info("[probe] inside runIsolated; calling freetube_yt_dlp_extract_info")
-                let info = try await freetube_yt_dlp_extract_info(url: url)
+                let info = try freetube_yt_dlp_extract_info(url: url)
                 log.info("[probe] freetube_yt_dlp_extract_info returned; converting to RemoteMedia")
                 // For playlists yt-dlp returns `_type=playlist` with an `entries` array.
                 // v1 treats playlists as "pick the first entry" because the UI doesn't render
@@ -65,7 +65,7 @@ final class YtDlpInfoService: Sendable {
     /// fatal-errors on missing keys, and yt-dlp's response shape varies wildly by extractor
     /// (a SoundCloud track has no `channel`; a generic image has no `formats`). A single
     /// missing key would crash the whole probe.
-    private static func convert(info: PythonObject, originalURL: String) -> RemoteMedia {
+    private nonisolated static func convert(info: PythonObject, originalURL: String) -> RemoteMedia {
         let id = info.checking["id"].flatMap(String.init) ?? UUID().uuidString
         let title = info.checking["title"].flatMap(String.init) ?? "(no title)"
         let uploader: String = {
@@ -126,7 +126,7 @@ final class YtDlpInfoService: Sendable {
         )
     }
 
-    private static func parseFormat(_ fmt: PythonObject, defaultAgent: String?) -> RemoteFormat? {
+    private nonisolated static func parseFormat(_ fmt: PythonObject, defaultAgent: String?) -> RemoteFormat? {
         let id = fmt.checking["format_id"].flatMap(String.init) ?? ""
         guard !id.isEmpty else { return nil }
 

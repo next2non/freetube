@@ -34,6 +34,11 @@ jobs:
           } | tee diagnostics/toolchain.txt
           xcodebuild -version | grep -E '^Xcode 27([.]|$)'
 
+      - name: Test Python runtime packaging
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tests -p 'test_package_python_runtime.py' -v 2>&1 | tee diagnostics/python-packaging-tests.txt
+
       - name: Run media source regression fixtures
         run: |
           set -euo pipefail
@@ -82,6 +87,7 @@ jobs:
           curl --fail --location --retry 3 https://github.com/yt-dlp/ejs/releases/download/0.9.0/yt_dlp_ejs-0.9.0-py3-none-any.whl -o modern-runtime/ejs.whl
           echo "26645e3c6ef8cf9fe1ecd99fbbc56c4e2571ee00d0e405bf042b8ceeed55659b  modern-runtime/ejs.whl" | shasum -a 256 -c -
           python3 -m zipfile --test modern-runtime/ejs.whl
+          python3 scripts/package-python-runtime.py --check-source modern-runtime/support "$APP" modern-runtime/ejs.whl | tee diagnostics/python-source-layout.txt
 
       - name: Build unsigned arm64 app
         run: |

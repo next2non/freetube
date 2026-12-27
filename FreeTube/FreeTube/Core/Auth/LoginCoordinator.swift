@@ -110,7 +110,7 @@ final class LoginCoordinator: NSObject, ObservableObject, WKNavigationDelegate {
                   host == "youtube.com" || host.hasSuffix(".youtube.com") else { return }
             if let header = CookieStore.shared.makeHeader(from: cookies) {
                 state = .verifying
-                await session.signIn(with: header)
+                await session.signIn(with: header, cookies: cookies)
                 state = .succeeded
                 return
             }

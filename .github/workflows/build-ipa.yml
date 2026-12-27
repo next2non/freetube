@@ -47,6 +47,7 @@ jobs:
             "$models/Video.swift" "$models/VideoQuality.swift" "$models/VideoFormat.swift" \
             "$models/VideoInfo.swift" "$models/RemoteMedia.swift" "$models/MediaSource.swift" \
             "$models/MediaExtractionFailure.swift" "$models/RemoteMediaDecoder.swift" \
+            "$models/ExtractorSessionCookie.swift" \
             tests/MediaSourceTests.swift -o /tmp/freetube-source-tests
           /tmp/freetube-source-tests | tee diagnostics/media-source-tests.txt
 
@@ -138,6 +139,25 @@ jobs:
           assert yt_dlp_ejs.version == "0.9.0"
           assert core() and lib()
           print("Verified engine and EJS versions:", __version__, yt_dlp_ejs.version)
+          # Regression test real yt-dlp's in-memory jar with synthetic cookies only.
+          from yt_dlp import YoutubeDL
+          from http.cookiejar import Cookie, DefaultCookiePolicy
+          with YoutubeDL({"quiet": True, "cookiefile": None, "cookiesfrombrowser": None}) as ydl:
+              jar = ydl.cookiejar
+              jar.set_policy(DefaultCookiePolicy(strict_ns_domain=DefaultCookiePolicy.DomainStrictNonDomain))
+              for name, domain, scoped in [("domain_fixture", ".youtube.com", True), ("host_fixture", "www.youtube.com", False)]:
+                  jar.set_cookie(Cookie(0, name, "not-a-secret", None, False, domain, scoped,
+                                        scoped, "/", True, True, None, True, None, None, {}, False))
+              def names(url):
+                  return {c.name for c in jar.get_cookies_for_url(url)}
+              assert names("https://www.youtube.com/watch") == {"domain_fixture", "host_fixture"}
+              assert names("https://m.youtube.com/watch") == {"domain_fixture"}
+              assert not names("https://sub.www.youtube.com/watch") - {"domain_fixture"}
+              assert not names("https://youtube.com.example.invalid/watch")
+              assert not names("https://example.invalid/watch")
+              assert not names("http://www.youtube.com/watch")
+              assert jar.filename is None
+          print("Verified scoped in-memory yt-dlp session cookie jar; no network requests")
           PY
 
       - name: Validate payload and inspect linked frameworks

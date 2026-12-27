@@ -432,6 +432,7 @@ final class URLDownloadManager {
                 !["part", "ytdl", "json"].contains($0.pathExtension.lowercased()) && Self.nonempty($0) }) { return file }
         } catch {
             try Task.checkCancellation()
+            if let failure = error as? MediaExtractionFailure, failure.shouldStopRetrying { throw failure }
             log.notice("native extractor did not complete selected format")
         }
         // Some HLS servers cannot use the native fragment downloader. FFmpeg may remux

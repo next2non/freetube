@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import PythonKit
 
 /// Direct yt-dlp API wrapper for the experimental CPython 3.13 runtime. All calls,
@@ -27,7 +28,15 @@ public nonisolated func freetube_yt_dlp(
     }.pythonObject]
     configure(opts)
     let ydl = try module.YoutubeDL.throwing.dynamicallyCall(withArguments: [opts])
-    let status = try ydl.download.throwing.dynamicallyCall(withArguments: [urls])
+    defer { _ = try? ydl.close.throwing.dynamicallyCall(withArguments: []) }
+    let sourceURLs = [String](urls) ?? []
+    try installExtractorSession(ydl: ydl, urls: sourceURLs)
+    let status: PythonObject
+    do {
+        status = try ydl.download.throwing.dynamicallyCall(withArguments: [urls])
+    } catch let error as PythonError {
+        throw MediaExtractionFailure.classify(String(describing: error))
+    }
     guard Int(status) == 0 else {
         throw NSError(domain: "FreeTube.YtDlp", code: Int(status) ?? -1,
                       userInfo: [NSLocalizedDescriptionKey: "yt-dlp did not complete the download."])
@@ -62,6 +71,8 @@ public nonisolated func freetube_yt_dlp_extract_info(url: String) throws -> Data
     configure(opts)
     do {
         let ydl = try module.YoutubeDL.throwing.dynamicallyCall(withArguments: [opts])
+        defer { _ = try? ydl.close.throwing.dynamicallyCall(withArguments: []) }
+        try installExtractorSession(ydl: ydl, urls: [url])
         let info = try ydl.extract_info.throwing.dynamicallyCall(withArguments: [PythonObject(url), PythonObject(false)])
         guard info != Python.None else { throw MediaExtractionFailure.empty }
         let sanitized = try ydl.sanitize_info.throwing.dynamicallyCall(withArguments: [info])
@@ -70,8 +81,7 @@ public nonisolated func freetube_yt_dlp_extract_info(url: String) throws -> Data
         return Data(output.utf8)
     } catch let error as PythonError {
         // Classify in memory, never persist raw Python errors or temporary signed URLs.
-        let details = (String(sink.getvalue()) ?? "") + " " + String(describing: error)
-        throw MediaExtractionFailure.classify(details)
+        throw MediaExtractionFailure.classifyFailure(exception: String(describing: error), diagnostic: String(sink.getvalue()) ?? "")
     }
 }
 
@@ -85,6 +95,48 @@ private nonisolated func configure(_ opts: PythonObject) {
     // CLI defaults can suppress extraction errors and return None as if successful.
     opts["ignoreerrors"] = PythonObject(false)
     opts["extract_flat"] = PythonObject(false)
+    opts["cookiefile"] = Python.None
+    opts["cookiesfrombrowser"] = Python.None
     opts["js_runtimes"] = PythonObject(["deno": ["path": PythonJSBridge.fakeDenoPath]])
     opts["ffmpeg_location"] = PythonObject("/dev/null/no-ffmpeg")
+}
+
+/// Import only the user's captured same-site session into this operation's own
+/// cookie jar. Keep host-only scope strict, require HTTPS, and never write a
+/// cookies.txt file or pass a global Cookie request header.
+private nonisolated func installExtractorSession(ydl: PythonObject, urls: [String]) throws {
+    let log = AppLog(subsystem: "com.leshko.freetube", category: "ExtractorSession")
+    let cookies = CookieStore.loadExtractorSession(for: urls)
+    guard !cookies.isEmpty else {
+        if urls.allSatisfy(ExtractorSessionCookie.isYouTubeSource),
+           KeychainHelper.data(for: CookieStore.keychainKey) != nil {
+            log.notice("session=legacy_or_expired; sign out and sign back in to refresh scoped session")
+        } else {
+            log.info("session=guest")
+        }
+        return
+    }
+    let cookieModule = try Python.attemptImport("http.cookiejar")
+    let builtins = try Python.attemptImport("builtins")
+    let jar = try builtins.getattr.throwing.dynamicallyCall(withArguments: [ydl, PythonObject("cookiejar")])
+    let policy = try cookieModule.DefaultCookiePolicy.throwing.dynamicallyCall(withKeywordArguments: [
+        "strict_ns_domain": cookieModule.DefaultCookiePolicy.DomainStrictNonDomain
+    ])
+    _ = try jar.set_policy.throwing.dynamicallyCall(withArguments: [policy])
+    for item in cookies {
+        let expiry = item.expires.map { PythonObject(Int($0.timeIntervalSince1970)) } ?? Python.None
+        let attributes: [String: PythonObject] = item.httpOnly ? ["HttpOnly": Python.None] : [:]
+        // CPython Cookie(version, name, value, port, port_specified, domain,
+        // domain_specified, domain_initial_dot, path, path_specified, secure,
+        // expires, discard, comment, comment_url, rest, rfc2109).
+        let args: [PythonConvertible] = [
+            0, item.name, item.value, Python.None, false, item.domain,
+            item.isDomainCookie, item.isDomainCookie, item.path, true, true,
+            expiry, item.expires == nil, Python.None, Python.None,
+            PythonObject(attributes), false
+        ]
+        let cookie = try cookieModule.Cookie.throwing.dynamicallyCall(withArguments: args)
+        _ = try jar.set_cookie.throwing.dynamicallyCall(withArguments: [cookie])
+    }
+    log.info("session=authenticated_cookie_jar count=\(cookies.count, privacy: .public)")
 }

@@ -536,7 +536,7 @@ final class DownloadManager: TemporaryDownloading {
 
             // yt-dlp itself can handle fragmented media when a direct URL download cannot.
             // Its return status AND the file contents must be checked before use.
-            if !complete {
+            if !complete, (lastError as? MediaExtractionFailure)?.shouldStopRetrying != true {
                 do {
                     try Task.checkCancellation()
                     try await downloadWithExtractor(video: video, quality: quality, priority: priority,

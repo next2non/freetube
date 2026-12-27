@@ -64,7 +64,38 @@ struct MediaSourceTests {
         }
         precondition(MediaExtractionFailure.classify("CERTIFICATE_VERIFY_FAILED") == .tls)
         precondition(MediaExtractionFailure.classify("ModuleNotFoundError: test") == .engine)
-        precondition(MediaExtractionFailure.classify("HTTP Error 403") == .access)
+        precondition(MediaExtractionFailure.classify("HTTP Error 403") == .forbidden)
+        precondition(MediaExtractionFailure.classify("HTTP Error 429") == .rateLimited)
+        precondition(MediaExtractionFailure.classify("Sign in to confirm you're not a bot") == .verification)
+        precondition(MediaExtractionFailure.classify("Sign in to view") == .authentication)
+        precondition(MediaExtractionFailure.classifyFailure(exception: "HTTP Error 403", diagnostic: "WARNING: sign in") == .forbidden)
+        precondition(MediaExtractionFailure.verification.shouldStopRetrying)
+        precondition(!MediaExtractionFailure.network.shouldStopRetrying)
+
+        // Fake cookies only; no actual accounts, external requests or protected media.
+        func makeCookie(_ domain: String, expires: Date? = nil) -> HTTPCookie? {
+            var properties: [HTTPCookiePropertyKey: Any] = [
+                .name: "fixture", .value: "not-a-secret", .domain: domain,
+                .path: "/", .secure: "TRUE"
+            ]
+            if let expires { properties[.expires] = expires }
+            return HTTPCookie(properties: properties)
+        }
+        let domainCookie = makeCookie(".youtube.com").flatMap { ExtractorSessionCookie(cookie: $0) }
+        precondition(domainCookie?.isDomainCookie == true)
+        let hostCookie = makeCookie("www.youtube.com").flatMap { ExtractorSessionCookie(cookie: $0) }
+        precondition(hostCookie?.isDomainCookie == false)
+        for domain in [".google.com", "notyoutube.com", ".youtube.com.example.invalid"] {
+            precondition(makeCookie(domain).flatMap { ExtractorSessionCookie(cookie: $0) } == nil)
+        }
+        precondition(makeCookie(".youtube.com", expires: Date().addingTimeInterval(-60))
+            .flatMap { ExtractorSessionCookie(cookie: $0) } == nil)
+        precondition(ExtractorSessionCookie.isYouTubeSource("https://www.youtube.com/watch?v=fixture"))
+        precondition(ExtractorSessionCookie.isYouTubeSource("https://youtu.be/fixture"))
+        for url in ["http://www.youtube.com", "https://youtube.com.example.invalid", "https://notyoutube.com",
+                    "https://www.youtube.com:8443", "https://user@www.youtube.com"] {
+            precondition(!ExtractorSessionCookie.isYouTubeSource(url))
+        }
         print("Media source fixtures passed")
     }
 }

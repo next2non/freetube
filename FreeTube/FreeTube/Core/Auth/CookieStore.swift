@@ -6,7 +6,8 @@ import OSLog
 final class CookieStore {
     static let shared = CookieStore()
 
-    static let keychainKey = "com.leshko.freetube.cookies"
+    nonisolated static let keychainKey = "com.leshko.freetube.cookies"
+    nonisolated static let extractorKeychainKey = "com.leshko.freetube.cookies.extractor.v1"
 
     /// CLAUDE.md §9 list. Login is only considered successful when *all* of these are present.
     static let requiredCookieNames: Set<String> = [
@@ -40,7 +41,32 @@ final class CookieStore {
 
     func clear() {
         KeychainHelper.delete(Self.keychainKey)
+        KeychainHelper.delete(Self.extractorKeychainKey)
         log.info("[cookies] keychain cleared")
+    }
+
+    /// Keep the original YouTube-only scopes, paths and expiry for the Python cookie jar.
+    /// The legacy flattened header remains for YouTubeKit only; it may contain Google
+    /// cookies and must never be repurposed for arbitrary extraction.
+    func storeExtractorSession(from cookies: [HTTPCookie]) {
+        let scoped = cookies.compactMap { ExtractorSessionCookie(cookie: $0) }
+        KeychainHelper.delete(Self.extractorKeychainKey)
+        do {
+            try KeychainHelper.set(JSONEncoder().encode(scoped), for: Self.extractorKeychainKey)
+            log.info("[cookies] scoped extractor session saved (count=\(scoped.count, privacy: .public))")
+        } catch {
+            log.error("[cookies] could not save scoped extractor session")
+        }
+    }
+
+    /// Read on the Python worker immediately before starting a job, not while it is queued.
+    /// Refuse unrelated or mixed-site URLs. No secrets are returned for guest requests.
+    nonisolated static func loadExtractorSession(for urls: [String]) -> [ExtractorSessionCookie] {
+        guard !urls.isEmpty, urls.allSatisfy(ExtractorSessionCookie.isYouTubeSource),
+              KeychainHelper.data(for: keychainKey) != nil,
+              let data = KeychainHelper.data(for: extractorKeychainKey),
+              let cookies = try? JSONDecoder().decode([ExtractorSessionCookie].self, from: data) else { return [] }
+        return cookies.filter { $0.isUsable() }
     }
 
     /// Builds a `Cookie:` header string from a list of `HTTPCookie`. Filters to YouTube/Google

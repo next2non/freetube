@@ -431,6 +431,7 @@ final class PlayerStateManager {
         let quality = preferences.preferredQuality
         var opened = false
         var extractionFailure: String?
+        var stopRetrying = false
         if let local = DownloadManager.shared.localFile(for: video.id) {
             opened = await tryPlayback(local, quality: quality, generation: generation)
         }
@@ -441,10 +442,11 @@ final class PlayerStateManager {
             let result = await tryStreams(videoID: video.id, quality: quality, generation: generation)
             opened = result.opened
             extractionFailure = result.failure
+            stopRetrying = result.stopRetrying
         }
         guard isCurrent(generation) else { return }
         // Only after exhausting native streaming do we save a file, if the user allows it.
-        if !opened && preferences.downloadIfStreamingFails && !video.isLive {
+        if !opened && !stopRetrying && preferences.downloadIfStreamingFails && !video.isLive {
             player.removeAllItems()
             loadState = .downloading(progress: 0, phase: "fallback")
             startProgressObservation(for: video.id)
@@ -461,7 +463,7 @@ final class PlayerStateManager {
         guard isCurrent(generation) else { return }
         guard opened else {
             player.removeAllItems()
-            let message = preferences.downloadIfStreamingFails && !video.isLive
+            let message = !stopRetrying && preferences.downloadIfStreamingFails && !video.isLive
                 ? "Streaming and the fallback download both failed."
                 : "Couldn't open a playable stream."
             loadState = .failed(message + (extractionFailure.map { " " + $0 } ?? " Check the diagnostic log."))
@@ -509,9 +511,10 @@ final class PlayerStateManager {
         return false
     }
 
-    private func tryStreams(videoID: String, quality: VideoQuality, generation: UUID) async -> (opened: Bool, failure: String?) {
+    private func tryStreams(videoID: String, quality: VideoQuality, generation: UUID) async -> (opened: Bool, failure: String?, stopRetrying: Bool) {
         let service = MediaSourceService()
         var extractionFailure: String?
+        var stopRetrying = false
         var seen = Set<MediaStream>()
         var adaptive: [(MediaStream, MediaStream)] = []
         // Start the alternate metadata request while the native stream is opening.
@@ -522,7 +525,7 @@ final class PlayerStateManager {
         }
         defer { alternate.cancel() }
         for tier in MediaSourceService.Tier.allCases {
-            guard isCurrent(generation) else { return (false, extractionFailure) }
+            guard isCurrent(generation) else { return (false, extractionFailure, stopRetrying) }
             do {
                 let source: MediaSource
                 if tier == .alternate { source = try await alternate.value }
@@ -531,12 +534,13 @@ final class PlayerStateManager {
                     adaptive.append((v, a))
                 }
                 for stream in source.direct(quality: quality).prefix(4) where seen.insert(stream).inserted {
-                    guard isCurrent(generation) else { return (false, extractionFailure) }
+                    guard isCurrent(generation) else { return (false, extractionFailure, stopRetrying) }
                     log.info("trying \(tier.rawValue, privacy: .public) \(String(describing: stream.kind), privacy: .public)")
-                    if await tryPlayback(stream.url, quality: quality, generation: generation, userAgent: stream.userAgent, readinessSeconds: tier == .extractor ? 12 : 7) { return (true, nil) }
+                    if await tryPlayback(stream.url, quality: quality, generation: generation, userAgent: stream.userAgent, readinessSeconds: tier == .extractor ? 12 : 7) { return (true, nil, false) }
                 }
             } catch {
                 if tier == .extractor {
+                    stopRetrying = (error as? MediaExtractionFailure)?.shouldStopRetrying == true
                     extractionFailure = (error as? MediaExtractionFailure)?.errorDescription
                         ?? (error as? YtDlpRuntime.RuntimeError)?.errorDescription
                 }
@@ -547,11 +551,13 @@ final class PlayerStateManager {
         // Separate MP4 audio/video tracks can sometimes be streamed together as an
         // AVFoundation composition. Try this only after ordinary HLS/progressive streams.
         // Earlier tiers can return unusable tracks; do not discard later ones.
+        // Verification and rate-limit responses are not a reason to retry the source.
+        if stopRetrying { return (false, extractionFailure, true) }
         for pair in adaptive.reversed() {
-            guard isCurrent(generation) else { return (false, extractionFailure) }
-            if await tryAdaptivePlayback(video: pair.0, audio: pair.1, generation: generation) { return (true, nil) }
+            guard isCurrent(generation) else { return (false, extractionFailure, stopRetrying) }
+            if await tryAdaptivePlayback(video: pair.0, audio: pair.1, generation: generation) { return (true, nil, false) }
         }
-        return (false, extractionFailure)
+        return (false, extractionFailure, stopRetrying)
     }
 
     private func tryAdaptivePlayback(video: MediaStream, audio: MediaStream, generation: UUID) async -> Bool {

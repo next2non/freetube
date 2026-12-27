@@ -4,7 +4,7 @@ import Security
 /// Tiny `Security`-framework Keychain wrapper. Used until/unless the project adopts `KeychainAccess`
 /// as listed in the locked stack. Once `KeychainAccess` is added via SPM, swap the body of these
 /// methods to call into `Keychain(service:)`. The call sites in this app do not change.
-enum KeychainHelper {
+nonisolated enum KeychainHelper {
     static let service = "com.leshko.freetube"
 
     static func set(_ data: Data, for key: String) throws {
@@ -54,7 +54,7 @@ enum KeychainHelper {
     }
 }
 
-enum KeychainError: Error {
+nonisolated enum KeychainError: Error {
     case osStatus(OSStatus)
     case invalidUTF8
 }

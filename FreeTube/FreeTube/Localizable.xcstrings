@@ -137,9 +137,7 @@
         }
       }
     },
-    "%lld" : {
-
-    },
+    "%lld" : {},
     "%lld items" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -312,9 +310,7 @@
         }
       }
     },
-    "%lld%%" : {
-
-    },
+    "%lld%%" : {},
     "1 (sequential)" : {
       "localizations" : {
         "de" : {
@@ -1544,75 +1540,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Текущий лог"
-          }
-        }
-      }
-    },
-    "Currently using %@. When the cache exceeds the limit, the oldest downloads are removed to fit.\n\nParallel fragments controls how many HLS/DASH chunks yt-dlp fetches at once inside a single download — higher values are faster on good connections; values above 8 can trigger YouTube rate-limiting." : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aktuelle Nutzung: %@. Wenn der Cache das Limit überschreitet, werden die ältesten Downloads entfernt.\n\n„Parallele Fragmente“ legt fest, wie viele HLS/DASH-Stücke yt-dlp in einem Download gleichzeitig abruft — höhere Werte sind bei guter Verbindung schneller; Werte über 8 können YouTube-Drosselung auslösen."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Currently using %@. When the cache exceeds the limit, the oldest downloads are removed to fit.\n\nParallel fragments controls how many HLS/DASH chunks yt-dlp fetches at once inside a single download — higher values are faster on good connections; values above 8 can trigger YouTube rate-limiting."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Usando %@ actualmente. Cuando la caché supera el límite, se eliminan las descargas más antiguas para liberar espacio.\n\nLos fragmentos paralelos controlan cuántos trozos HLS/DASH descarga yt-dlp al mismo tiempo dentro de una sola descarga — valores más altos son más rápidos con buenas conexiones; los valores superiores a 8 pueden provocar limitaciones de YouTube."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Utilisation actuelle : %@. Lorsque le cache dépasse la limite, les téléchargements les plus anciens sont supprimés.\n\nFragments parallèles contrôle le nombre de morceaux HLS/DASH que yt-dlp récupère à la fois dans un même téléchargement — des valeurs élevées sont plus rapides sur de bonnes connexions ; au-delà de 8, YouTube peut limiter le débit."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Используется %@. Когда кэш превышает лимит, старые загрузки удаляются для освобождения места.\n\nПараллельные фрагменты определяют, сколько HLS/DASH-сегментов yt-dlp загружает одновременно внутри одной загрузки — большие значения работают быстрее на хорошем соединении; значения выше 8 могут привести к ограничениям со стороны YouTube."
-          }
-        }
-      }
-    },
-    "Currently using %@. When the cache exceeds the limit, the oldest downloads are removed to fit.\n\nPrefetch starts a background download of the next queued video as soon as the current one plays, so tapping Next is instant. Turn off to save bandwidth.\n\nParallel fragments controls how many HLS/DASH chunks yt-dlp fetches at once inside a single download — higher values are faster on good connections; values above 8 can trigger YouTube rate-limiting." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aktuelle Nutzung: %@. Wenn der Cache das Limit überschreitet, werden die ältesten Downloads entfernt.\n\n„Vorab laden“ startet im Hintergrund den Download des nächsten Videos in der Warteschlange, sobald das aktuelle abgespielt wird — so erfolgt „Weiter“ sofort. Zum Sparen von Datenvolumen ausschalten.\n\n„Parallele Fragmente“ legt fest, wie viele HLS/DASH-Stücke yt-dlp in einem Download gleichzeitig abruft — höhere Werte sind bei guter Verbindung schneller; Werte über 8 können YouTube-Drosselung auslösen."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Currently using %@. When the cache exceeds the limit, the oldest downloads are removed to fit.\n\nPrefetch starts a background download of the next queued video as soon as the current one plays, so tapping Next is instant. Turn off to save bandwidth.\n\nParallel fragments controls how many HLS/DASH chunks yt-dlp fetches at once inside a single download — higher values are faster on good connections; values above 8 can trigger YouTube rate-limiting."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Uso actual: %@. Cuando la caché supera el límite, se eliminan las descargas más antiguas para que quepan.\n\nLa precarga inicia una descarga en segundo plano del siguiente vídeo en cola en cuanto empieza a reproducirse el actual, para que tocar Siguiente sea instantáneo. Desactívala para ahorrar datos.\n\nFragmentos paralelos controla cuántos trozos HLS/DASH descarga yt-dlp a la vez dentro de una sola descarga — valores más altos son más rápidos con buena conexión; valores por encima de 8 pueden activar el límite de tasa de YouTube."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Utilisation actuelle : %@. Lorsque le cache dépasse la limite, les téléchargements les plus anciens sont supprimés.\n\nLe préchargement lance en arrière-plan le téléchargement de la prochaine vidéo de la file dès que la vidéo en cours démarre, pour que toucher Suivant soit instantané. Désactivez-le pour économiser de la bande passante.\n\nFragments parallèles contrôle le nombre de morceaux HLS/DASH que yt-dlp récupère à la fois dans un même téléchargement — des valeurs élevées sont plus rapides sur de bonnes connexions ; au-delà de 8, YouTube peut limiter le débit."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Сейчас используется: %@. Когда кэш превышает лимит, самые старые загрузки удаляются.\n\nПредзагрузка начинает фоновую загрузку следующего видео в очереди сразу после начала воспроизведения текущего, чтобы нажатие «Далее» срабатывало мгновенно. Отключите для экономии трафика.\n\nПараллельные фрагменты определяют, сколько чанков HLS/DASH yt-dlp скачивает одновременно в рамках одной загрузки — более высокие значения быстрее при хорошем соединении; значения выше 8 могут вызвать ограничение со стороны YouTube."
           }
         }
       }
@@ -7113,40 +7040,6 @@
         }
       }
     },
-    "Updated to %@" : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aktualisiert auf %@"
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Updated to %@"
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Actualizado a %@"
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Mis à jour vers %@"
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Обновлено до %@"
-          }
-        }
-      }
-    },
     "v%@ — %@" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -7350,40 +7243,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Видео"
-          }
-        }
-      }
-    },
-    "Videos download to your device before playback. Lower qualities save space and download faster." : {
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Videos werden vor der Wiedergabe auf dein Gerät geladen. Niedrigere Qualitäten sparen Speicherplatz und laden schneller."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Videos download to your device before playback. Lower qualities save space and download faster."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Los vídeos se descargan al dispositivo antes de reproducirse. Las calidades más bajas ahorran espacio y descargan más rápido."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Les vidéos se téléchargent sur votre appareil avant la lecture. Les qualités inférieures économisent de l’espace et se téléchargent plus rapidement."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Видео загружаются на устройство перед воспроизведением. Более низкое качество экономит место и загружается быстрее."
           }
         }
       }
@@ -7837,36 +7696,275 @@
         }
       }
     },
-    "yt-dlp is the engine that resolves YouTube stream URLs. FreeTube auto-refreshes it every 7 days from the official GitHub release. Tap Update now if a video stops playing — newer versions often fix breakage caused by YouTube's API changes." : {
+    "Videos stream without being saved. To keep one on your device, choose Download in its ••• menu. The quality applies to both." : {
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "yt-dlp ist die Engine, die YouTube-Stream-URLs auflöst. FreeTube aktualisiert sie automatisch alle 7 Tage aus dem offiziellen GitHub-Release. Tippe auf „Jetzt aktualisieren“, wenn ein Video nicht mehr abspielt — neue Versionen beheben oft Brüche durch YouTube-API-Änderungen."
+            "value" : "Videos werden gestreamt, ohne gespeichert zu werden. Um eins auf dem Gerät zu behalten, wähle im Menü ••• „Herunterladen“. Die Qualität gilt für beides."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "yt-dlp is the engine that resolves YouTube stream URLs. FreeTube auto-refreshes it every 7 days from the official GitHub release. Tap Update now if a video stops playing — newer versions often fix breakage caused by YouTube's API changes."
+            "value" : "Videos stream without being saved. To keep one on your device, choose Download in its ••• menu. The quality applies to both."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "yt-dlp es el motor que resuelve las URLs de transmisión de YouTube. FreeTube lo actualiza automáticamente cada 7 días desde la versión oficial de GitHub. Toca Actualizar ahora si un vídeo deja de reproducirse — las versiones más recientes suelen corregir los problemas causados por los cambios en la API de YouTube."
+            "value" : "Los vídeos se reproducen sin guardarse. Para conservar uno en tu dispositivo, elige Descargar en su menú •••. La calidad se aplica a ambos."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "yt-dlp est le moteur qui résout les URLs de flux YouTube. FreeTube le met à jour automatiquement tous les 7 jours depuis la release officielle sur GitHub. Touchez « Mettre à jour » si une vidéo ne se lit plus — les nouvelles versions corrigent souvent les pannes dues aux changements de l’API YouTube."
+            "value" : "Les vidéos sont lues sans être enregistrées. Pour en garder une sur votre appareil, choisissez Télécharger dans son menu •••. La qualité s’applique aux deux."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "yt-dlp — это движок, который получает URL потоков YouTube. FreeTube автоматически обновляет его каждые 7 дней из официального релиза на GitHub. Нажмите «Обновить сейчас», если видео перестало воспроизводиться — новые версии часто устраняют поломки, вызванные изменениями API YouTube."
+            "value" : "Видео воспроизводятся без сохранения. Чтобы сохранить видео на устройстве, выберите «Скачать» в его меню •••. Качество применяется в обоих случаях."
+          }
+        }
+      }
+    },
+    "Currently using %@. When the cache exceeds the limit, the oldest downloads are removed to fit.\n\nParallel fragments controls how many HLS/DASH chunks yt-dlp fetches at once inside a single download — higher values are faster on good connections; values above 8 can trigger YouTube rate-limiting." : {
+      "extractionState" : "stale",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aktuelle Nutzung: %@. Wenn der Cache das Limit überschreitet, werden die ältesten Downloads entfernt.\n\n„Parallele Fragmente“ legt fest, wie viele HLS/DASH-Stücke yt-dlp in einem Download gleichzeitig abruft — höhere Werte sind bei guter Verbindung schneller; Werte über 8 können YouTube-Drosselung auslösen."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Currently using %@. When the cache exceeds the limit, the oldest downloads are removed to fit.\n\nParallel fragments controls how many HLS/DASH chunks yt-dlp fetches at once inside a single download — higher values are faster on good connections; values above 8 can trigger YouTube rate-limiting."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usando %@ actualmente. Cuando la caché supera el límite, se eliminan las descargas más antiguas para liberar espacio.\n\nLos fragmentos paralelos controlan cuántos trozos HLS/DASH descarga yt-dlp al mismo tiempo dentro de una sola descarga — valores más altos son más rápidos con buenas conexiones; los valores superiores a 8 pueden provocar limitaciones de YouTube."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Utilisation actuelle : %@. Lorsque le cache dépasse la limite, les téléchargements les plus anciens sont supprimés.\n\nFragments parallèles contrôle le nombre de morceaux HLS/DASH que yt-dlp récupère à la fois dans un même téléchargement — des valeurs élevées sont plus rapides sur de bonnes connexions ; au-delà de 8, YouTube peut limiter le débit."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Используется %@. Когда кэш превышает лимит, старые загрузки удаляются для освобождения места.\n\nПараллельные фрагменты определяют, сколько HLS/DASH-сегментов yt-dlp загружает одновременно внутри одной загрузки — большие значения работают быстрее на хорошем соединении; значения выше 8 могут привести к ограничениям со стороны YouTube."
+          }
+        }
+      }
+    },
+    "yt-dlp finds and downloads videos. A copy is built into FreeTube. If videos stop playing, tap Update now to get the latest official release, then restart the app." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "yt-dlp findet und lädt Videos. Eine Kopie ist in FreeTube enthalten. Wenn Videos nicht mehr laufen, tippe auf „Jetzt aktualisieren“, um die neueste offizielle Version zu laden, und starte die App neu."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "yt-dlp finds and downloads videos. A copy is built into FreeTube. If videos stop playing, tap Update now to get the latest official release, then restart the app."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "yt-dlp busca y descarga los vídeos. FreeTube incluye una copia. Si los vídeos dejan de reproducirse, toca Actualizar ahora para obtener la última versión oficial y reinicia la app."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "yt-dlp trouve et télécharge les vidéos. Une copie est intégrée à FreeTube. Si les vidéos ne se lisent plus, touchez Mettre à jour pour obtenir la dernière version officielle, puis relancez l’app."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "yt-dlp находит и скачивает видео. Копия встроена в FreeTube. Если видео перестали воспроизводиться, нажмите «Обновить сейчас», чтобы получить последнюю официальную версию, и перезапустите приложение."
+          }
+        }
+      }
+    },
+    "Downloaded %@. Restart FreeTube to use it." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Geladen: %@. Starte FreeTube neu, um es zu verwenden."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Downloaded %@. Restart FreeTube to use it."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Descargado: %@. Reinicia FreeTube para usarlo."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Téléchargé : %@. Relancez FreeTube pour l’utiliser."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Загружено: %@. Перезапустите FreeTube, чтобы использовать."
+          }
+        }
+      }
+    },
+    "the latest version" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "die neueste Version"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "the latest version"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "la última versión"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "la dernière version"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "последняя версия"
+          }
+        }
+      }
+    },
+    "Couldn't stream this video. You can try Download in the ••• menu." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dieses Video konnte nicht gestreamt werden. Versuche „Herunterladen“ im Menü •••."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn't stream this video. You can try Download in the ••• menu."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo reproducir este vídeo. Puedes probar Descargar en el menú •••."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de lire cette vidéo. Essayez Télécharger dans le menu •••."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось воспроизвести видео. Попробуйте «Скачать» в меню •••."
+          }
+        }
+      }
+    },
+    "The last update can't run in this version of FreeTube, so the built-in yt-dlp is in use." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das letzte Update läuft nicht in dieser FreeTube-Version, daher wird das eingebaute yt-dlp verwendet."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The last update can't run in this version of FreeTube, so the built-in yt-dlp is in use."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La última actualización no funciona en esta versión de FreeTube, así que se usa el yt-dlp integrado."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La dernière mise à jour ne fonctionne pas avec cette version de FreeTube ; le yt-dlp intégré est utilisé."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Последнее обновление не работает в этой версии FreeTube, поэтому используется встроенный yt-dlp."
+          }
+        }
+      }
+    },
+    "Downloading…" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Wird geladen…"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Downloading…"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Descargando…"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Téléchargement…"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Скачивание…"
           }
         }
       }

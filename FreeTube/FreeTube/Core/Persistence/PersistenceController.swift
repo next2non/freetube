@@ -24,7 +24,14 @@ enum PersistenceController {
             return try ModelContainer(for: schema, configurations: [config])
         } catch {
             log.fault("Failed to construct ModelContainer: \(String(describing: error), privacy: .public)")
-            fatalError("Unable to create ModelContainer: \(error)")
+            // An unreadable history file shouldn't stop the app from opening. Run without saved
+            // history this time and leave the file alone.
+            do {
+                let temporary = ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
+                return try ModelContainer(for: schema, configurations: [temporary])
+            } catch {
+                fatalError("Unable to create ModelContainer: \(error)")
+            }
         }
     }()
 }

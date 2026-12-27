@@ -1,0 +1,120 @@
+name: Build FreeTube IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Python and FFmpeg
+        uses: actions/cache@v4
+        with:
+          path: FreeTube/Engine/Frameworks
+          key: engine-${{ runner.os }}-${{ hashFiles('FreeTube/Engine/scripts/**', 'FreeTube/Engine/python/requirements.txt') }}
+
+      - name: Prepare the engine (first run builds FFmpeg)
+        run: |
+          xcodebuild -version
+          bash FreeTube/Engine/scripts/bootstrap.sh
+
+      - name: Build for iPhone and simulator
+        run: |
+          set -o pipefail
+          for sdk in iphoneos iphonesimulator; do
+            if [ $sdk = iphoneos ]; then dest='generic/platform=iOS'; else dest='generic/platform=iOS Simulator'; fi
+            xcodebuild build \
+              -project FreeTube/FreeTube.xcodeproj -scheme FreeTube -configuration Release \
+              -sdk $sdk -destination "$dest" -derivedDataPath build \
+              -skipPackagePluginValidation -skipMacroValidation \
+              ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \
+              2>&1 | tee build-$sdk.log | grep -E "error:|warning: .*(Engine|FFmpeg|Python)|BUILD" || true
+            grep -q "BUILD SUCCEEDED" build-$sdk.log || { echo "::error::Build failed for $sdk"; exit 1; }
+          done
+
+      - name: Check the app's contents
+        run: |
+          app=build/Build/Products/Release-iphoneos/FreeTube.app
+          for item in FreeTube Frameworks/Python.framework/Python python/lib/python3.13/json/__init__.py \
+                      python-packages/freetube_engine.py python-packages/yt_dlp/version.py \
+                      python-packages/certifi/cacert.pem Frameworks/LNPopupUI.framework; do
+            test -e "$app/$item" || { echo "::error::Missing $item"; exit 1; }
+          done
+          test "$(find "$app/python" -name '*.so' | wc -l)" -eq 0
+          grep __version__ "$app/python-packages/yt_dlp/version.py"
+          lipo -archs "$app/FreeTube"
+
+      - name: Package
+        run: |
+          mkdir Payload && cp -R build/Build/Products/Release-iphoneos/FreeTube.app Payload/
+          ditto -c -k --keepParent Payload FreeTube.ipa
+          ditto -c -k --keepParent build/Build/Products/Release-iphonesimulator/FreeTube.app FreeTube-simulator.zip
+          ls -lh FreeTube.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FreeTube-IPA
+          path: FreeTube.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: simulator-app
+          path: FreeTube-simulator.zip
+          retention-days: 3
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-logs
+          path: build-*.log
+          if-no-files-found: ignore
+
+  # Opens the app on iOS 27 and checks that it stays open and that the engine runs.
+  ios27-launch:
+    needs: build
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: simulator-app
+
+      - name: Launch on iOS 27
+        run: |
+          ditto -x -k FreeTube-simulator.zip .
+          runtime=$(xcrun simctl list runtimes available -j | python3 -c 'import json,sys; print(sorted((tuple(map(int, r["version"].split("."))), r["identifier"]) for r in json.load(sys.stdin)["runtimes"] if r["version"].startswith("27") and ".iOS-" in r["identifier"])[-1][1])')
+          type=$(xcrun simctl list runtimes available -j | python3 -c 'import json,sys; print(next(d["identifier"] for r in json.load(sys.stdin)["runtimes"] if r["identifier"] == sys.argv[1] for d in r["supportedDeviceTypes"] if "iPhone" in d["name"]))' "$runtime")
+          echo "$type on $runtime"
+          phone=$(xcrun simctl create FreeTubeTest "$type" "$runtime")
+          xcrun simctl bootstatus "$phone" -b
+          xcrun simctl install "$phone" FreeTube.app
+          xcrun simctl launch --console-pty "$phone" com.leshko.freetube -engineSelfTest > console.log 2>&1 &
+          for _ in $(seq 60); do grep -q SELFTEST console.log && break; sleep 2; done
+          sleep 5
+          xcrun simctl io "$phone" screenshot launch.png
+          xcrun simctl spawn "$phone" launchctl list | grep com.leshko.freetube || { echo "::error::The app is no longer running"; exit 1; }
+          grep SELFTEST console.log
+          grep -q "SELFTEST python=3.13.* yt-dlp=2026.* js=2,4,6 ffmpeg=0" console.log
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios27-launch
+          path: |
+            launch.png
+            console.log
+            ~/Library/Logs/DiagnosticReports/FreeTube*
+          if-no-files-found: ignore

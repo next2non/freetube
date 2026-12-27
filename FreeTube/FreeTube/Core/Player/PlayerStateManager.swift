@@ -132,6 +132,9 @@ final class PlayerStateManager {
         if isPlaying { pause() }
         if !player.items().isEmpty { player.removeAllItems() }
 
+        loadTask?.cancel()
+        streamProvider = nil
+
         // Synthetic Video so the existing mini-player + FullScreenPlayer chrome (which read
         // `currentVideo` everywhere) work without conditional branches. Channel name reuses
         // the extractor ("YouTube", "Vimeo", …) — closest analogue for arbitrary URLs.
@@ -194,34 +197,18 @@ final class PlayerStateManager {
         duration = 0
         recordWatchHistory(video: video)
         refreshArtwork(for: video)
-        Task { await resolveAndPlay(video: video, autoplay: autoplay, skipRecommendations: skipRecommendations) }
+        streamProvider = nil
+        openItem = nil
+        loadTask?.cancel()
+        loadTask = Task { await resolveAndPlay(video: video, autoplay: autoplay, skipRecommendations: skipRecommendations) }
     }
 
-    private var progressObservationTask: Task<Void, Never>?
-
-    /// Polls `DownloadManager.shared.progressByVideoID` and updates `loadState` so the UI sees a
-    /// live progress bar while the file is downloading. The dictionary updates synchronously via
-    /// `@Observable`, but we still need an explicit poll loop because `loadState` lives on the
-    /// player and SwiftUI views don't observe `DownloadManager` from this file's call site.
-    private func startProgressObservation(for videoID: String) {
-        progressObservationTask?.cancel()
-        progressObservationTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                guard let self else { return }
-                let progress = DownloadManager.shared.progressByVideoID[videoID]
-                let phase = DownloadManager.shared.phaseByVideoID[videoID]
-                if case .downloading = self.loadState {
-                    self.loadState = .downloading(progress: progress, phase: phase)
-                }
-                try? await Task.sleep(nanoseconds: 250_000_000)
-            }
-        }
-    }
-
-    private func stopProgressObservation() {
-        progressObservationTask?.cancel()
-        progressObservationTask = nil
-    }
+    /// Where the current stream came from, so a broken one can be replaced by the next provider's.
+    private var streamProvider: StreamProvider?
+    private var loadTask: Task<Void, Never>?
+    /// The item we last handed to the player. `player.currentItem` can already be nil when it fails.
+    private var openItem: AVPlayerItem?
+    private var itemStoppedObservation: NSObjectProtocol?
 
     /// Upserts a `WatchHistoryEntry` so the Library's "Recents" section reflects what the user
     /// played. Same-id taps just bump `watchedAt` so the row floats to the top. The actor hop keeps
@@ -312,6 +299,9 @@ final class PlayerStateManager {
 
     func dismiss() {
         log.info("dismiss()")
+        loadTask?.cancel()
+        streamProvider = nil
+        openItem = nil
         pause()
         miniPlayerVisible = false
         fullScreenPresented = false
@@ -333,6 +323,7 @@ final class PlayerStateManager {
         let url = (item.asset as? AVURLAsset)?.url.path ?? "(non-URL asset)"
         log.info("loadItem: removeAllItems + insert (asset=\(url, privacy: .public))")
         player.removeAllItems()
+        openItem = item
         player.insert(item, after: nil)
         log.debug("loadItem: queue size after insert=\(self.player.items().count, privacy: .public)")
         observe(item: item)
@@ -353,9 +344,24 @@ final class PlayerStateManager {
                 case .failed:
                     let err = item.error as NSError?
                     self.log.error("AVPlayerItem status: FAILED domain=\(err?.domain ?? "?", privacy: .public) code=\(err?.code ?? 0, privacy: .public) info=\(String(describing: err?.userInfo), privacy: .public)")
+                    self.recover(from: item)
                 @unknown default:
                     break
                 }
+            }
+        }
+
+        // Some failures in mid-stream only arrive as this notification; the status stays "ready".
+        if let token = itemStoppedObservation { NotificationCenter.default.removeObserver(token) }
+        itemStoppedObservation = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.failedToPlayToEndTimeNotification,
+            object: item,
+            queue: .main
+        ) { [weak self, weak item] _ in
+            guard let self, let item else { return }
+            Task { @MainActor in
+                self.log.error("AVPlayerItem stopped before its end")
+                self.recover(from: item)
             }
         }
 
@@ -370,52 +376,17 @@ final class PlayerStateManager {
     }
 
     private func resolveAndPlay(video: Video, autoplay: Bool, skipRecommendations: Bool = false) async {
-        log.info("resolveAndPlay: start for \(video.id, privacy: .public)")
-        // Watch the manager's progress dictionary so the player UI can render a real-time progress
-        // bar. Cancelled in `dismiss()` and replaced on each `load`.
-        startProgressObservation(for: video.id)
-
-        // Three-tier playback resolution:
-        //   1. `ensureDownloaded` — yt-dlp into local file, then YouTubeKit progressive fallback
-        //      inside it. Returns a `file://` URL on success.
-        //   2. **HLS streaming** — last resort when every download path is blocked (PoT 403s,
-        //      cipher-decode broken, etc.). `AVPlayerItem(url:)` accepts an HLS master-playlist
-        //      URL identically to a file URL — AVFoundation handles segment fetching itself, so
-        //      we get playback without needing to predownload or decode signature ciphers. The
-        //      trade-off is no local file ⇒ the video isn't watchable offline, doesn't appear in
-        //      Downloads, and doesn't burn cache storage. But it plays.
-        let playbackURL: URL
         do {
-            loadState = .downloading(progress: 0, phase: nil)
-            // `.userInitiated` priority — the user just tapped Play and is actively waiting.
-            // If a long background queue (playlist Download All) is in flight, this jumps the
-            // line so playback starts as soon as the currently-running yt-dlp finishes, instead
-            // of after every queued download.
-            playbackURL = try await DownloadManager.shared.ensureDownloaded(
-                video: video,
-                quality: preferences.preferredQuality,
-                priority: .userInitiated
-            )
-            log.info("resolveAndPlay: local file \(playbackURL.path, privacy: .public)")
+            let source = try await resolver.resolve(videoID: video.id, quality: preferences.preferredQuality, after: nil)
+            // The user may have picked something else while we were looking.
+            guard !Task.isCancelled, currentVideo?.id == video.id else { return }
+            open(source, autoplay: autoplay)
         } catch {
-            log.error("resolveAndPlay: download path FAILED for \(video.id, privacy: .public): \(String(describing: error), privacy: .public) — trying remote stream")
-            if let streamURL = await resolveStreamingURL(videoID: video.id, quality: preferences.preferredQuality) {
-                log.info("resolveAndPlay: streaming \(streamURL.absoluteString, privacy: .public)")
-                playbackURL = streamURL
-            } else {
-                log.error("resolveAndPlay: streaming fallback also unavailable for \(video.id, privacy: .public)")
-                loadState = .failed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
-                stopProgressObservation()
-                return
-            }
+            guard !Task.isCancelled, currentVideo?.id == video.id else { return }
+            log.error("resolveAndPlay: no stream for \(video.id, privacy: .public): \(String(describing: error), privacy: .public)")
+            loadState = .failed(Self.streamFailedMessage)
+            return
         }
-        let item = AVPlayerItem(url: playbackURL)
-        loadItem(item)
-        loadState = .readyToPlay
-        updateNowPlaying()
-        if autoplay { play() }
-        stopProgressObservation()
-        log.info("resolveAndPlay: finished happy-path for \(video.id, privacy: .public)")
         // Fire-and-forget queue fill — uses YouTube's `/next` (WEB) endpoint, independent of the
         // resolver's `/player` (IOS) endpoint, so it can't interfere with playback that's already
         // running. Failures are logged but never surface to the user; queue stays as-is on error.
@@ -424,19 +395,7 @@ final class PlayerStateManager {
         // Every other entry point — single video taps from Home/Search/Mini-player, queue-row
         // taps, Next/Previous, and even tapping an individual playlist video — gets the
         // autoplay-style recommendation fill, so the player keeps advancing past the seed.
-        // Background-prefetch the **single** next queue item so it's ready when the user taps Next
-        // (or auto-advance kicks in). We deliberately only preload one — `PythonRunner` serializes
-        // every yt-dlp invocation and we don't want a long preload chain blocking the user's
-        // explicit play taps. The current item is already fully on disk and playing from local
-        // file at this point, so kicking off the next download doesn't interrupt anything.
-        //
-        // **Ordering matters.** For non-playlist taps, the queue starts with just `[currentVideo]`
-        // — recommendations haven't arrived yet. If we fire prefetch here unconditionally,
-        // `queue.upcomingItems(count: 1)` returns empty and the prefetch silently no-ops. So:
-        //   - Playlist Play All / Shuffle All path (`skipRecommendations: true`): the caller has
-        //     pre-populated the queue, so prefetch can run immediately.
-        //   - Default path (recommendations enabled): defer prefetch to the tail of the
-        //     recommendations Task so it sees the freshly-appended "up next".
+        // Look up the next item's stream once the queue is filled, so tapping Next starts at once.
         if !skipRecommendations {
             Task { [weak self] in
                 await self?.fillQueueWithRecommendations(for: video)
@@ -447,88 +406,57 @@ final class PlayerStateManager {
         }
     }
 
-    /// Fires `DownloadManager.ensureDownloaded` for just the next queued video, in the background.
-    /// Idempotent: returns instantly if the file is already on disk, and coalesces with any
-    /// existing in-flight download for the same ID, so re-prefetching on every successful play is
-    /// cheap.
-    ///
-    /// **User-gated** by `UserPreferences.prefetchNextInQueue`. Off → no background download
-    /// is started; Next-tap will then fall into the standard `ensureDownloaded` path with
-    /// `.userInitiated` priority (still works, just no head-start).
-    private func prefetchNextUpcoming() {
-        guard preferences.prefetchNextInQueue else {
-            log.debug("prefetch: disabled in settings, skipping")
+    private static let streamFailedMessage = String(localized: "Couldn't stream this video. You can try Download in the ••• menu.")
+
+    private func open(_ source: PlaybackSource, autoplay: Bool, at position: TimeInterval = 0) {
+        let item = AVPlayerItem(url: source.url)
+        if case .stream(_, let provider) = source {
+            streamProvider = provider
+            // HLS picks its own quality; keep it within the user's limit. The square leaves room for
+            // vertical videos.
+            let height = Double(max(preferences.preferredQuality.heightCap ?? 1080, 144))
+            let side = (height * 16 / 9).rounded(.up)
+            item.preferredMaximumResolution = CGSize(width: side, height: side)
+        } else {
+            streamProvider = nil
+        }
+        loadItem(item)
+        if position > 1 { seek(to: position) }
+        loadState = .readyToPlay
+        updateNowPlaying()
+        if autoplay { play() }
+    }
+
+    /// A stream address can be refused after it was handed out, or expire during a long pause. Carry on
+    /// from the same spot with the next provider.
+    private func recover(from item: AVPlayerItem) {
+        guard item === openItem, let video = currentVideo else { return }
+        guard let failed = streamProvider else {
+            loadState = .failed(item.error?.localizedDescription ?? Self.streamFailedMessage)
             return
         }
-        guard let next = queue.upcomingItems(count: 1).first else { return }
-        log.info("prefetch: queuing \(next.id, privacy: .public) for background download")
-        Task { [preferredQuality = preferences.preferredQuality] in
-            _ = try? await DownloadManager.shared.ensureDownloaded(
-                video: next,
-                quality: preferredQuality
-            )
-        }
-    }
-
-    /// Last-ditch URL resolver. Walks four tiers, returning the first one that produces a URL
-    /// `AVPlayer` can open directly:
-    ///   1. iOS-client HLS manifest (adaptive bitrate, best playback experience)
-    ///   2. iOS-client progressive MP4 (muxed audio+video, no n-decoding needed)
-    ///   3. TVHTML5 HLS manifest
-    ///   4. TVHTML5 progressive MP4
-    ///
-    /// Why HLS is preferred: HLS chunks use short-lived signatures attached to the manifest
-    /// rather than the player.js-derived `n` cipher, and YouTube doesn't typically PoT-stamp
-    /// HLS the way it does DASH. When HLS isn't exposed (some kids/family content), the iOS
-    /// client's `defaultFormats` still include direct progressive URLs that work without the
-    /// player.js scrape — that's our second tier. Returns nil only when all four tiers fail.
-    private func resolveStreamingURL(videoID: String, quality: VideoQuality) async -> URL? {
-        let service = VideoService()
-        if let info = try? await service.fetchInfo(id: videoID) {
-            if let hls = info.streamingURL { return hls }
-            logFormats(videoID: videoID, source: "IOS", formats: info.formats)
-            if let progressive = Self.pickProgressiveURL(from: info.formats, maxHeight: quality.heightCap ?? .max) {
-                return progressive
+        let position = elapsed
+        openItem = nil
+        streamProvider = nil
+        loadState = .resolving
+        loadTask?.cancel()
+        loadTask = Task {
+            await StreamURLCache.shared.remove(videoID: video.id)
+            do {
+                let source = try await resolver.resolve(videoID: video.id, quality: preferences.preferredQuality, after: failed)
+                guard !Task.isCancelled, currentVideo?.id == video.id else { return }
+                open(source, autoplay: true, at: position)
+            } catch {
+                guard !Task.isCancelled, currentVideo?.id == video.id else { return }
+                loadState = .failed(Self.streamFailedMessage)
             }
         }
-        if let info = try? await service.fetchInfoViaTVHTML5(id: videoID) {
-            if let hls = info.streamingURL { return hls }
-            logFormats(videoID: videoID, source: "TVHTML5", formats: info.formats)
-            if let progressive = Self.pickProgressiveURL(from: info.formats, maxHeight: quality.heightCap ?? .max) {
-                return progressive
-            }
-        }
-        return nil
     }
 
-    /// Dumps a one-line digest for each format so we can see what YouTube actually returned for
-    /// content where the current heuristics produced no playable URL. Strips the URL down to its
-    /// path prefix and the presence/absence of the `n=` cipher parameter — full URLs are sensitive
-    /// (time-limited signed) and would leak into logs unredacted otherwise.
-    private func logFormats(videoID: String, source: String, formats: [VideoFormat]) {
-        log.info("formats[\(source, privacy: .public)] id=\(videoID, privacy: .public) count=\(formats.count, privacy: .public)")
-        for f in formats {
-            let hasURL = f.url != nil
-            let hasN: Bool = {
-                guard let q = f.url?.query else { return false }
-                return q.contains("&n=") || q.hasPrefix("n=")
-            }()
-            let kind: String = f.containsBothTracks ? "muxed" : (f.isVideoOnly ? "videoOnly" : (f.isAudioOnly ? "audioOnly" : "?"))
-            log.info("  itag=\(f.id, privacy: .public) kind=\(kind, privacy: .public) h=\(f.height ?? -1, privacy: .public) mime=\(f.mimeType, privacy: .public) hasURL=\(hasURL, privacy: .public) hasN=\(hasN, privacy: .public)")
-        }
-    }
-
-    /// Picks the highest-quality progressive (audio+video muxed) format within the user's
-    /// quality ceiling. AVPlayer can play these directly via `AVPlayerItem(url:)`; the audio-only
-    /// and video-only adaptive streams would need an AVMutableComposition setup, which we skip
-    /// here on purpose — this is the streaming-fallback path, not a full DASH player.
-    private static func pickProgressiveURL(from formats: [VideoFormat], maxHeight: Int) -> URL? {
-        formats
-            .filter { $0.containsBothTracks && $0.url != nil }
-            .filter { ($0.height ?? .max) <= maxHeight }
-            .sorted { ($0.height ?? 0) > ($1.height ?? 0) }
-            .first?
-            .url
+    /// Finds the next queued video's stream ahead of time. No video data is downloaded.
+    private func prefetchNextUpcoming() {
+        guard preferences.prefetchNextInQueue, let next = queue.upcomingItems(count: 1).first else { return }
+        Task { await resolver.prepare(videoID: next.id, quality: preferences.preferredQuality) }
     }
 
     /// Fetches `MoreVideoInfosResponse` for the current video and appends the recommended videos to

@@ -77,3 +77,6 @@ Thumbs.db
 *.mov
 *.wmv
 
+
+# Fetched and built by FreeTube/Engine/scripts/bootstrap.sh
+FreeTube/Engine/Frameworks/

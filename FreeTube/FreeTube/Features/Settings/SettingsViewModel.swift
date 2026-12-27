@@ -79,14 +79,11 @@ final class SettingsViewModel {
 
     // MARK: - yt-dlp updater
 
-    /// Currently-loaded yt-dlp version (e.g. `"2026.3.17"`). Empty until `YtDlpUpdater` has run
-    /// at least once — the package's own first-run download happens before that, but the
-    /// updater is what reads `__version__` back. Empty-string fallback keeps the Settings row
-    /// renderable even when this hasn't been populated yet.
+    /// The running yt-dlp version. Settings refreshes it each time it opens.
     var ytDlpVersion: String { preferences.ytDlpVersion }
 
     /// Display string for the last successful yt-dlp refresh, formatted in the user's locale.
-    /// `nil` ⇒ "Never" in the UI (initial-install state before the TTL check has fired).
+    /// `nil` ⇒ "Never" in the UI: the built-in copy is in use.
     var ytDlpLastUpdatedDisplay: String? {
         guard let date = preferences.lastYtDlpUpdate else { return nil }
         let formatter = RelativeDateTimeFormatter()
@@ -94,8 +91,7 @@ final class SettingsViewModel {
         return formatter.localizedString(for: date, relativeTo: Date())
     }
 
-    /// Drives the "Update now" button — disable while a refresh is in flight (either the
-    /// launch-time TTL one or a previous user tap).
+    /// Drives the "Update now" button — disable while an update is in flight.
     var isUpdatingYtDlp: Bool { YtDlpUpdater.shared.isUpdating }
 
     /// Status line shown beneath the button: success / no-change / failure / hidden.

@@ -41,7 +41,7 @@ final class BackgroundDownloadCoordinator: NSObject {
     func registerBackgroundTasks() {
         BGTaskScheduler.shared.register(
             forTaskWithIdentifier: Self.bgTaskIdentifier,
-            using: nil
+            using: .main
         ) { [weak self] task in
             self?.handle(task: task as? BGProcessingTask)
         }

@@ -580,6 +580,7 @@ struct FullScreenPlayer: View {
     private var moreActionsMenu: some View {
         Menu {
             if let video = player.currentVideo {
+                DownloadMenuButton(video: video)
                 Button {
                     if let url = watchURL(video) {
                         UIApplication.shared.open(url)

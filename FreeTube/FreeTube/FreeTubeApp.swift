@@ -16,6 +16,12 @@ import SwiftData
 struct FreeTubeApp: App {
     @State private var appEnvironment = AppEnvironment()
 
+    init() {
+        // iOS ends the app if background tasks are registered after launch has finished, and SwiftUI
+        // decides when `appEnvironment` is created. `init` always runs early enough.
+        BackgroundDownloadCoordinator.shared.registerBackgroundTasks()
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView()

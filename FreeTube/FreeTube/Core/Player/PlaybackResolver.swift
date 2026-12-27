@@ -1,60 +1,82 @@
 import Foundation
+import FreeTubeEngine
 import OSLog
 
-/// CLAUDE.md §7 (amended): every play tap routes through `DownloadManager.ensureDownloaded` so the
-/// resolver always returns a `.localFile` URL. There's no more direct/HLS/composite path because
-/// YouTube's PoT-protected URLs 403 against AVPlayer's segment requests — we'd rather wait for the
-/// download than ship a broken playback experience.
-///
-/// The resolver still takes a `videoID` for API stability with the playback pipeline. To enrich
-/// the `DownloadMetadata` xattr we'd want the full `Video` (title, channel, thumbnail) — that's
-/// passed in by `PlayerStateManager.load(_:)` via the `resolveDownload(video:quality:)` entry.
+/// Decides what the player opens for a video: the downloaded file if there is one, otherwise a stream.
+/// It never starts a download.
+@available(iOS 17.0, *)
 final class PlaybackResolver: PlaybackResolving {
-    private let downloads: DownloadManagerLike
     private let log = AppLog(subsystem: "com.leshko.freetube", category: "PlaybackResolver")
 
-    init(downloads: DownloadManagerLike = DownloadManager.shared) {
-        self.downloads = downloads
-    }
+    init() {}
 
-    func resolve(videoID: String, quality: VideoQuality) async throws -> PlaybackSource {
-        log.info("resolve(\(videoID, privacy: .public)) — checking cache")
-        if let local = downloads.localFile(for: videoID) {
-            log.info("resolve: cache hit → \(local.path, privacy: .public)")
+    func resolve(videoID: String, quality: VideoQuality, after: StreamProvider?) async throws -> PlaybackSource {
+        if let local = DownloadManager.shared.localFile(for: videoID) {
             return .localFile(local)
         }
-        // No cache hit and the caller didn't give us the full Video. Build a stub so the SwiftData
-        // row at least has the videoID; PlayerStateManager.resolveDownload(video:) is the rich path.
-        let stub = Video(
-            id: videoID,
-            title: videoID,
-            channelID: "",
-            channelName: "",
-            channelThumbnailURL: nil,
-            thumbnailURL: nil,
-            duration: nil,
-            viewCount: nil,
-            publishedAt: nil,
-            descriptionSnippet: nil,
-            isLive: false,
-            isShort: false
-        )
-        let url = try await downloads.ensureDownloaded(video: stub, quality: quality, priority: .userInitiated)
-        return .localFile(url)
+        return try await findStream(videoID: videoID, quality: quality, after: after, priority: .high)
+    }
+
+    func prepare(videoID: String, quality: VideoQuality) async {
+        guard DownloadManager.shared.localFile(for: videoID) == nil else { return }
+        _ = try? await findStream(videoID: videoID, quality: quality, after: nil, priority: .low)
+    }
+
+    private func findStream(
+        videoID: String, quality: VideoQuality, after: StreamProvider?, priority: YtDlp.Priority
+    ) async throws -> PlaybackSource {
+        let maxHeight = quality.heightCap ?? 1080
+        var lastError: Error = YouTubeServiceError.streamExtractionFailed
+        for provider in StreamProvider.allCases where provider.rawValue > (after?.rawValue ?? -1) {
+            let cacheID = "\(provider)-\(quality.rawValue)"
+            if let url = await StreamURLCache.shared.get(videoID: videoID, formatID: cacheID) {
+                return .stream(url, from: provider)
+            }
+            do {
+                let url: URL
+                switch provider {
+                case .vision:
+                    url = try await VisionStreamService().streamURL(videoID: videoID, maxHeight: maxHeight)
+                case .ytDlp:
+                    let found = try await YtDlp.stream(
+                        url: "https://www.youtube.com/watch?v=\(videoID)", maxHeight: maxHeight, priority: priority
+                    )
+                    guard let parsed = URL(string: found.url) else { throw YouTubeServiceError.streamExtractionFailed }
+                    url = parsed
+                case .youTubeKit:
+                    url = try await youTubeKitStream(videoID: videoID, maxHeight: maxHeight)
+                }
+                log.info("\(videoID, privacy: .public): stream from \(String(describing: provider), privacy: .public)")
+                await StreamURLCache.shared.set(videoID: videoID, formatID: cacheID, url: url)
+                return .stream(url, from: provider)
+            } catch {
+                if Task.isCancelled { throw CancellationError() }
+                log.notice("\(videoID, privacy: .public): \(String(describing: provider), privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+                lastError = error
+            }
+        }
+        throw lastError
+    }
+
+    /// HLS first (it adapts to the connection), then a single file with sound and picture.
+    private func youTubeKitStream(videoID: String, maxHeight: Int) async throws -> URL {
+        let service = VideoService()
+        for useTV in [false, true] {
+            let answer = useTV
+                ? try? await service.fetchInfoViaTVHTML5(id: videoID)
+                : try? await service.fetchInfo(id: videoID)
+            guard let info = answer else { continue }
+            if let hls = info.streamingURL { return hls }
+            let best = info.formats
+                .filter { $0.containsBothTracks && $0.url != nil && ($0.height ?? .max) <= maxHeight }
+                .max { ($0.height ?? 0) < ($1.height ?? 0) }
+            if let url = best?.url { return url }
+        }
+        throw YouTubeServiceError.streamExtractionFailed
     }
 }
 
-/// Subset of `DownloadManager` the resolver depends on. Allows tests to swap a mock.
-protocol DownloadManagerLike: Sendable {
-    func localFile(for videoID: String) -> URL?
-    func ensureDownloaded(video: Video, quality: VideoQuality, priority: DownloadPriority) async throws -> URL
-}
-
-@available(iOS 17.0, *)
-extension DownloadManager: DownloadManagerLike {}
-
-/// Subset of `DownloadManager` that older call sites depend on. Retained so the build graph stays
-/// stable while we transition off `downloadTemporary` — new code should call `ensureDownloaded`.
+/// Retained for `DownloadManager`, which still offers this older entry point.
 protocol TemporaryDownloading: Sendable {
     func downloadTemporary(videoID: String, format: VideoFormat) async throws -> URL
 }

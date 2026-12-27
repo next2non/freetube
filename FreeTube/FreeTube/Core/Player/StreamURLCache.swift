@@ -40,6 +40,11 @@ actor StreamURLCache {
         log.debug("Cached stream URL for \(videoID, privacy: .public)/\(formatID, privacy: .public)")
     }
 
+    /// Forgets a video's streams, for when one of them refused to play.
+    func remove(videoID: String) {
+        entries = entries.filter { $0.key.videoID != videoID }
+    }
+
     func purge() {
         entries.removeAll()
     }

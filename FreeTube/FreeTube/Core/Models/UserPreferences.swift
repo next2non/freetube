@@ -4,10 +4,9 @@ import SwiftUI
 /// Lightweight user preferences stored in `UserDefaults` via `@AppStorage`. Use this for primitive flags only;
 /// anything queryable belongs in SwiftData.
 struct UserPreferences {
-    /// Default to 360p on a fresh install — it's the only YouTube format that ships as a single
-    /// combined progressive mp4 (itag 18), so downloads complete fast and skip the Swift-side
-    /// ffmpeg mux step. Users can bump it higher in Settings.
-    @AppStorage("preferredQuality") var preferredQualityRaw: String = VideoQuality.p360.rawValue
+    /// The most the player streams, and what a download saves. `auto` means up to 1080p; streams still
+    /// drop lower by themselves on a slow connection.
+    @AppStorage("preferredQuality") var preferredQualityRaw: String = VideoQuality.auto.rawValue
     @AppStorage("alwaysDownloadBeforePlayback") var alwaysDownloadBeforePlayback: Bool = false
     /// When `true`, downloads (and playback-time fetches, since those use the same path) are
     /// allowed to run over cellular. Default is `true` — permissive — so a fresh install
@@ -23,10 +22,8 @@ struct UserPreferences {
     /// capturing diagnostic traces from TestFlight / sideload installs where Console.app
     /// access isn't practical. Defaults off — only a handful of users will ever flip this.
     @AppStorage("logToFile") var logToFile: Bool = false
-    /// When true (default), `PlayerStateManager` kicks off a background download of the
-    /// next queue item right after the current video starts playing — so Next-tap is
-    /// instant. Users who want to save bandwidth (or who tend not to advance through the
-    /// queue) can flip this off in Settings.
+    /// Look up the next queue item's stream while the current one plays, so Next starts at once.
+    /// Only the address is fetched, never the video.
     @AppStorage("prefetchNextInQueue") var prefetchNextInQueue: Bool = true
     @AppStorage("restrictedSearchMode") var restrictedSearchMode: Bool = false
     @AppStorage("appearanceMode") var appearanceModeRaw: String = AppearanceMode.system.rawValue

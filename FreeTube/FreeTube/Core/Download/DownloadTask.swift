@@ -5,7 +5,7 @@ import Foundation
 /// `.userInitiated` is for the case where the user is **actively waiting** — e.g. they just
 /// tapped a video in search results expecting playback to start. Such requests jump ahead of
 /// any pending `.background` items (playlist Download All, queue prefetch) inside
-/// `PythonRunner`. The currently-running yt-dlp can't be preempted (Python doesn't have a safe
+/// the engine. The currently-running yt-dlp can't be preempted (Python doesn't have a safe
 /// interrupt point), but the high-priority item runs immediately after it.
 ///
 /// `.background` is the default for batch downloads and prefetch.

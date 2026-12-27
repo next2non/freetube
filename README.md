@@ -95,8 +95,7 @@ If you do not agree with these terms, do not install or use this software.
 | Like / dislike / save-to-playlist | ✓ |
 | Comments (read / write / reply / rate / translate) | ✓ |
 | Background audio + lock-screen controls + AirPlay + PiP | ✓ |
-| Downloads (user-initiated + implicit during playback) | ✓ |
-| Three-tier playback fallback for PoT-locked content | ✓ |
+| Streaming first; downloads only on request | ✓ |
 | "Link" tab — universal downloader for ~2,000 sites via yt-dlp | ✓ |
 | Localization: en / es / ru / fr / de | ✓ |
 | CarPlay | ✗ |
@@ -106,7 +105,7 @@ If you do not agree with these terms, do not install or use this software.
 
 ## Requirements
 
-- Xcode 15 or later
+- Xcode 26 or later
 - iOS 17.0 or later (real device recommended — Python / yt-dlp work, but Simulator can be flaky for ffmpeg-heavy paths)
 - A Google account (or family-managed account); login is performed inside the app via a WebView
 
@@ -116,12 +115,13 @@ If you do not agree with these terms, do not install or use this software.
 
 ```bash
 git clone <this repo>
+bash FreeTube/Engine/scripts/bootstrap.sh   # once; fetches Python and yt-dlp, builds FFmpeg
 open FreeTube/FreeTube.xcodeproj
 ```
 
-Open in Xcode, set your signing team on the FreeTube target, then ⌘R.
+Set your signing team on the FreeTube target, then ⌘R.
 
-Swift Package dependencies resolve automatically. If you hit "No such module 'FFmpegSupport'" or "No such module 'Kingfisher'" warnings from SourceKit, ignore them — `xcodebuild` still produces `BUILD SUCCEEDED`. Product → Clean Build Folder clears the stale index.
+**No Mac?** On GitHub, open Actions → "Build FreeTube IPA" → Run workflow, then download `FreeTube-IPA` from the finished run. The IPA is unsigned: AltStore, SideStore or Sideloadly sign it with your Apple ID.
 
 ---
 
@@ -136,12 +136,12 @@ Services (Core/Networking/*)        ←  one Service per YouTubeKit response fam
    ↓
 YouTubeKitClient (cookies + visitor data)  +  DownloadManager (yt-dlp + ffmpeg)
    ↓
-b5i/YouTubeKit  +  kewlbear/YoutubeDL-iOS  +  FFmpegSupport
+b5i/YouTubeKit  +  FreeTube/Engine (yt-dlp, FFmpeg)
 ```
 
 **MVVM with a service layer:**
 
-- Views never `import YouTubeKit` or `YoutubeDL`.
+- Views never `import YouTubeKit` or `FreeTubeEngine`.
 - ViewModels never network directly; they call services.
 - Services are the only place that talks to YouTubeKit, yt-dlp, or ffmpeg.
 
@@ -155,8 +155,8 @@ See `CLAUDE.md` § 6 for the exact mapping from YouTubeKit response types to ser
 |---|---|
 | UI | SwiftUI (`@Observable`, iOS 17+) |
 | YouTube API | [`b5i/YouTubeKit`](https://github.com/b5i/YouTubeKit) — cookie-based, no API key |
-| Stream extraction | [`kewlbear/YoutubeDL-iOS`](https://github.com/kewlbear/YoutubeDL-iOS) (yt-dlp via PythonKit) |
-| In-process ffmpeg | `FFmpegSupport` |
+| Stream extraction | yt-dlp on embedded Python 3.13 (`FreeTube/Engine`) |
+| In-process ffmpeg | FFmpeg 9.1 (`FreeTube/Engine`) |
 | Playback | `AVFoundation` / `AVKit` (`AVQueuePlayer`, `AVPlayerViewController`, `AVPictureInPictureController`) |
 | Mini / expanded player | `LNPopupUI` |
 | Now-playing animation | `SwimplyPlayIndicator` |
@@ -169,38 +169,26 @@ See `CLAUDE.md` § 6 for the exact mapping from YouTubeKit response types to ser
 
 ## Playback pipeline
 
-Playback has three independent tiers. Whichever succeeds first wins.
+Playing never saves anything. `PlaybackResolver` picks the first of these that works:
 
-```
-User taps a video
-        │
-        ▼
-┌─────────────────────────────────────────────────────────────┐
-│ Tier 1: yt-dlp download → local mp4                         │
-│   PythonKit + yt-dlp                                        │
-│   Mux video+audio in Swift via FFmpegRunner (-c copy)       │
-│   Persists metadata to file xattrs (DownloadsStore)         │
-└─────────────────────────────────────────────────────────────┘
-        │   fails (PoT, n-cipher, 403)
-        ▼
-┌─────────────────────────────────────────────────────────────┐
-│ Tier 2: YouTubeKit progressive/adaptive → local mp4         │
-│   TVHTML5 client → direct URLs (PoT-exempt)                 │
-│   or player.js scrape → cipher-decoded URLs                 │
-│   URLSession download + ffmpeg -c copy mux                  │
-│   Persists metadata to file xattrs                          │
-└─────────────────────────────────────────────────────────────┘
-        │   fails
-        ▼
-┌─────────────────────────────────────────────────────────────┐
-│ Tier 3: AVPlayer streaming (no local file)                  │
-│   iOS HLS → iOS progressive → TVHTML5 HLS → TVHTML5 progressive │
-│   AVPlayer streams the URL directly                         │
-│   Not persisted, not offline-playable                       │
-└─────────────────────────────────────────────────────────────┘
-```
+1. **Downloaded file**, if the user saved the video earlier.
+2. **`VisionStreamService`**: one request to YouTube as the visionOS client, which needs no token and no JavaScript. Usually returns an HLS playlist.
+3. **yt-dlp** (`YtDlp.stream`): slower to start, but follows YouTube's changes.
+4. **YouTubeKit**: iOS client, then TV client.
 
-For most videos, tier 1 wins and you get an offline file. For YouTube's PoT-locked / n-cipher-locked content (kids and family videos most often), tier 1 and 2 fail and tier 3 streams the HLS manifest.
+If a stream is refused or breaks off, `PlayerStateManager.recover` carries on from the same position with the next provider. If none works, the player says so and points to Download. Stream addresses are cached in memory for 30 minutes, and "Prefetch next video" looks up the next address without downloading the video.
+
+## Engine
+
+The engine is the local Swift package `FreeTube/Engine`:
+
+| Part | Version | Where |
+|---|---|---|
+| Python | 3.13.18 (BeeWare's iOS build) | `Frameworks/Python.xcframework` |
+| yt-dlp, yt-dlp-ejs, certifi | 2026.12.12, 0.9.0, 2026.11.20 | `python/requirements.txt` |
+| FFmpeg, LAME | 9.1, 3.100 | `scripts/build-ffmpeg.sh` |
+
+`Engine/scripts/bootstrap.sh` fetches and builds these; they are not in git. The "Install Python" build phase copies Python and yt-dlp into the app.
 
 ---
 
@@ -208,21 +196,17 @@ For most videos, tier 1 wins and you get an offline file. For YouTube's PoT-lock
 
 These are the non-obvious bits. If you're refactoring `Core/`, read them first.
 
-### Python on iOS doesn't tolerate cross-thread access
+### Python runs on one thread, behind JSON
 
-`PythonKit` + CPython require single-thread interpreter access. A plain Swift `actor` rotates between cooperative-pool workers and Python crashes. `PythonRunner` uses a **custom `SerialExecutor`** backed by a `DispatchQueue(.utility)` so GCD reuses the same worker thread, plus strict Task chaining via a `pump()` drain so even `await`-induced reentry can't double-enter yt-dlp.
+CPython 3.12+ keeps its state per thread. `YtDlpEngine` owns the only thread that calls Python, and only JSON text crosses between Swift and Python.
 
-### ffmpeg's C library is not thread-safe
+### ffmpeg runs one job at a time
 
-The `+faststart` post-pass crashes on concurrent calls (`EXC_BAD_ACCESS` in `ff_format_shift_data`). `Hook.m`'s `setjmp`/`longjmp` is also unsafe across concurrent invocations. `FFmpegRunner` is a serial actor that all ffmpeg calls go through.
+The ffmpeg tool keeps options and file lists in global variables. `FFmpegRunner` queues every call. The build script adds a reset, so the tool can run repeatedly in one process.
 
-### yt-dlp's ffmpeg merger hangs on iOS
+### iOS can't start processes
 
-When yt-dlp's Python side calls `subprocess.Popen.communicate` against ffmpeg, the call never returns — `longjmp` tears through the Python interpreter stack. We pass `--ffmpeg-location /dev/null/no-ffmpeg` so yt-dlp fails fast at probe time instead of hanging, then mux ourselves with direct `FFmpegSupport.ffmpeg(...)` calls.
-
-### YouTube's PoT and n-cipher
-
-YouTube has been enforcing Proof-of-Origin Tokens and rotating the `n`-parameter cipher in player.js every 2-8 weeks. We solve the **n-cipher in-process** by faking a `deno` runtime to yt-dlp via JavaScriptCore — see CLAUDE.md §15.11 for the bridge architecture. **PoT** still requires Play-Integrity / DroidGuard attestation which a JS runtime can't provide; tier 3 streaming is the user-facing safety net for PoT-locked content.
+yt-dlp thinks ffmpeg isn't installed, so Swift joins video and audio. For YouTube's signature challenges, `freetube_engine.py` presents JavaScriptCore to yt-dlp as `deno`.
 
 ### Cookie de-duplication prefers `.youtube.com`
 
@@ -262,20 +246,20 @@ Cookies typically last 1-2 weeks of inactivity. There is no refresh mechanism �
 
 Two paths into `DownloadManager.ensureDownloaded`:
 
-1. **Implicit (during playback).** Every play tap also produces an offline file at priority `.userInitiated`. The Downloads tab self-populates as you watch.
-2. **Explicit (Download button).** From the player menu, priority `.background`.
+1. **Download** in a video's ••• menu, in lists and in the player.
+2. **Download All** on a playlist.
 
 Plus a third entry point for non-YouTube content:
 
 3. **"Link" tab.** Paste any URL from one of ~2,000 sites yt-dlp supports (Vimeo, Twitter/X, TikTok, SoundCloud, Instagram, …). `YtDlpInfoService` probes via `extract_info`, the Preview screen renders a format picker, and the chosen variant is downloaded by `URLDownloadManager`. Optional on-device transcode to H.264 / MP3 via FFmpeg's `h264_videotoolbox` and `libmp3lame` encoders.
 
-`PythonRunner` has a two-bucket priority queue. Play taps jump ahead of any queued background work (Download All, prefetch). It cannot preempt the currently-running yt-dlp — Python has no safe interrupt point.
+Requests the user is waiting for go ahead of queued background work. Cancelling stops a running download.
 
 All downloaded files land at the **Documents root** and are visible in the iOS Files app under "On My iPhone" (gated by `UIFileSharingEnabled` + `LSSupportsOpeningDocumentsInPlace` in Info.plist). Metadata (title, channel, original URL, compressed thumbnail, duration) travels with each file as an **extended attribute** — no SwiftData row, no sidecar files.
 
 Settings:
 - **Allow cellular data** (default on) — `NWPathMonitor` gates `ensureDownloaded`.
-- **Prefetch next video** (default on) — background download of the queue's next item so Next-tap is instant.
+- **Prefetch next video** (default on) — looks up the next item's stream so Next starts at once. Saves nothing.
 - **Concurrent fragments** — yt-dlp `--concurrent-fragments`, default 4.
 - **Download cache limit** — bytes. When exceeded, oldest downloads get evicted.
 
@@ -314,7 +298,8 @@ FreeTube/                    # The Xcode workspace
     │   ├── Player/          # PlayerStateManager + queue + audio session + now-playing
     │   ├── Download/        # DownloadManager (yt-dlp + ffmpeg + URLSession.background)
     │   ├── Persistence/     # @Model types + PersistenceWriter @ModelActor + DownloadsStore (xattr-backed)
-    │   ├── JavaScript/      # JS bridge for yt-dlp's deno-shaped n-cipher solver
+    │   ├── Engine/          # Typed access to yt-dlp (see FreeTube/Engine)
+    │   ├── JavaScript/      # JavaScriptCore evaluator for yt-dlp's signature solver
     │   └── Models/          # Domain types
     ├── Features/            # One folder per screen, Screen + ViewModel
     ├── UI/

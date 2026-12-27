@@ -26,7 +26,7 @@ These come first. Violating them breaks the project.
 4. **No telemetry, analytics, or remote logging by default.** Logs go to `os.Logger` only. Never add SDKs that beacon out.
 5. **Cookies are sensitive.** Always store in Keychain via `KeychainHelper`. Never write them to disk, `UserDefaults`, plist, or logs. Never print cookie values.
 6. **Signed stream URLs are sensitive and time-limited.** Never persist them. In-memory cache only (`StreamURLCache`), 30-minute TTL max.
-7. **MVVM with service layer is mandatory.** Views do not import `YouTubeKit` or `YoutubeDL`. ViewModels do not perform networking directly — they call services in `Core/Networking/`.
+7. **MVVM with service layer is mandatory.** Views do not import `YouTubeKit` or `FreeTubeEngine`. ViewModels do not perform networking directly — they call services in `Core/Networking/`.
 8. **SwiftUI only for UI.** No UIKit `UIViewController` subclasses except where bridging is unavoidable (`AVPlayerViewController`, `WKWebView`, `AVPictureInPictureController`). Wrap those in `UIViewControllerRepresentable` / `UIViewRepresentable`.
 9. **Swift Concurrency is the default.** Use `async`/`await` and `AsyncSequence`. Use Combine only inside `PlayerStateManager` for `AVPlayer` time observation. Do not introduce RxSwift.
 10. **No force unwraps in production code.** Use `guard let`, `if let`, or proper `throw`. Force unwraps allowed only in test fixtures.
@@ -41,8 +41,8 @@ These come first. Violating them breaks the project.
 | UI | SwiftUI (`@Observable`, iOS 17 APIs) |
 | Async | Swift Concurrency, `AsyncSequence` |
 | Networking (YouTube) | `b5i/YouTubeKit` |
-| Stream extraction / download | `kewlbear/YoutubeDL-iOS` (yt-dlp via `PythonKit`) |
-| In-process ffmpeg | `FFmpegSupport` (Swift wrapper around ffmpeg C library) |
+| Stream extraction / download | yt-dlp on embedded Python 3.13, via the local package `FreeTube/Engine` |
+| In-process ffmpeg | FFmpeg 9.1, via `FFmpegSupport` in `FreeTube/Engine` |
 | Playback | `AVFoundation` / `AVKit` (`AVQueuePlayer`, `AVPlayerViewController`, `AVPictureInPictureController`) |
 | Mini / expanded player | `LNPopupUI` |
 | Now-playing indicator | `SwimplyPlayIndicator` |
@@ -75,10 +75,8 @@ FreeTube/
 │   │                      # RemoteCommandCenter, StreamURLCache, HLSResourceLoaderDelegate
 │   ├── Download/          # DownloadManager (yt-dlp orchestration),
 │   │                      # BackgroundDownloadCoordinator, DownloadTask
-│   ├── JavaScript/        # JSEvaluator (JSContext wrapper), PythonJSBridge
-│   │                      # (yt-dlp ↔ JSCore glue), FreeTubeYtDlp (forked
-│   │                      # entry point that splices the bridge), EJSResources
-│   │                      # (loader for bundled yt-dlp-ejs JS)
+│   ├── Engine/            # YtDlp (typed commands), EngineSelfTest
+│   ├── JavaScript/        # JSEvaluator (JSContext wrapper)
 │   ├── Persistence/       # @Model types, PersistenceController, PersistenceWriter
 │   └── Models/            # Domain types: Video, Channel, Playlist, Comment,
 │                          # VideoFormat, VideoQuality, ErrorState,
@@ -103,8 +101,6 @@ FreeTube/
 │   └── Modifiers/         # ErrorToastModifier
 ├── Resources/
 │   ├── Localizable.xcstrings    # en / es / ru / fr / de, 236 keys
-│   ├── core.min.js              # yt-dlp-ejs N/SIG solver (~7 KB, see §15.11)
-│   └── lib.min.js               # meriyah + astring bundle (~152 KB, see §15.11)
 └── Assets.xcassets
 ```
 
@@ -161,62 +157,14 @@ If a feature seems to need data without a clear mapping above, stop and ask befo
 
 ## 7. Playback pipeline (critical)
 
-This is what the codebase actually does today, not the original v1 design. The flow has three independent tiers — playback starts from whichever tier first succeeds.
+Playing never saves anything. `PlaybackResolver` picks the first of these that works:
 
-### Tier 1 — yt-dlp download (`DownloadManager.runYoutubeDLDownload`)
+1. **Downloaded file**, if the user saved the video earlier.
+2. **`VisionStreamService`**: one request to YouTube as the visionOS client, which needs no token and no JavaScript. Usually returns an HLS playlist.
+3. **yt-dlp** (`YtDlp.stream`): slower to start, but follows YouTube's changes.
+4. **YouTubeKit**: iOS client, then TV client.
 
-1. User taps a video. `PlayerStateManager.resolveAndPlay` calls `DownloadManager.ensureDownloaded(video:quality:priority:)`.
-2. **Cache check first.** `localFile(for:)` returns immediately if the mp4 already exists in `Documents/Downloads/<videoID>.mp4`.
-3. **Network gate.** `waitForAllowedNetwork()` blocks the call until the user-allowed network is up (Wi-Fi if `wifiOnlyDownloads` is set).
-4. **Submit to PythonRunner** with priority `.high` (`.userInitiated`) for play taps, `.low` (`.background`) for prefetch / Download All.
-5. yt-dlp is invoked with a hard-coded set of player clients (`player_client=tv_simply,tv_embedded,web_creator,mweb,web_safari,ios,android_vr;formats=missing_pot`) to maximise chances of getting a non-cipher format.
-6. **Critical: `--ffmpeg-location /dev/null/no-ffmpeg` is forced**, so yt-dlp's Python-side ffmpeg merger never runs. yt-dlp's `subprocess.Popen` against ffmpeg reliably hangs Python in `Popen.communicate` on iOS. We mux ourselves in Swift afterwards (`muxToDestination` → `FFmpegRunner.shared.run`). See §15 on the workaround.
-7. **JS bridge installed before download**: `freetube_yt_dlp` (our forked entry point in `Core/JavaScript/FreeTubeYtDlp.swift`) splices `PythonJSBridge.install()` between YoutubeDL-iOS's `injectFakePopen` and `ydl.download`. This wires `JavaScriptCore` as the `deno` runtime for yt-dlp's EJS-based N/SIG challenge solver — formats that previously hit `n challenge solving failed` now resolve in-process. Full architecture in §15.11.
-8. If yt-dlp produces output, optionally mux video+audio and persist as `DownloadedVideo` row.
-
-### Tier 2 — YouTubeKit fallback (`DownloadManager.runYouTubeKitFallback`)
-
-Reached when tier 1 returns no file (PoT-locked content, n-cipher failures, 403s on signed URLs).
-
-1. `fetchFallbackFormats(videoID:)` walks two sub-tiers:
-   - `VideoService.fetchInfoViaTVHTML5(id:)` — `TVHTML5_SIMPLY_EMBEDDED_PLAYER` client returns URLs not stamped with PoT. Wins for most non-locked content.
-   - If TVHTML5 returns zero usable URLs (cipher-protected), `VideoService.fetchInfoWithFormats(id:)` triggers YouTubeKit's player.js scrape. This is increasingly fragile — YouTube has been breaking the `n` decoder regex and we frequently see `"Could not get n-parameter function."` here.
-2. **Strategy 1 — progressive** (`pickBestProgressive`): pick itag 18 or similar with `containsBothTracks`. Download as single mp4 via `URLSession.bytes(for:)`. No mux needed.
-3. **Strategy 2 — adaptive**: `pickBestVideoOnly` + `pickBestAudioOnly`, download both, mux with in-process `FFmpegRunner` using `ffmpeg -c copy -movflags +faststart`.
-4. If neither strategy finds usable formats, throw `streamExtractionFailed` — tier 1 + 2 fail and we hand off to tier 3.
-
-### Tier 3 — streaming-only fallback (`PlayerStateManager.resolveStreamingURL`)
-
-Reached when `ensureDownloaded` throws. **Produces no local file** — AVPlayer streams a remote URL directly.
-
-Walks four sub-tiers, returns first hit:
-1. iOS-client HLS master playlist URL (from `VideoService.fetchInfo`)
-2. iOS-client progressive MP4 URL (highest format with `containsBothTracks` within `preferredQuality.heightCap`)
-3. TVHTML5-client HLS
-4. TVHTML5-client progressive MP4
-
-If all four miss, `loadState = .failed` and the user sees an error toast.
-
-### Trade-offs
-
-| | Tier 1 (yt-dlp) | Tier 2 (YouTubeKit) | Tier 3 (streaming) |
-|---|---|---|---|
-| Produces file | Yes | Yes | No |
-| Persists to `DownloadedVideo` | Yes | Yes | No |
-| Offline playback | Yes | Yes | No |
-| Works for PoT-locked content | No | No | Often yes (HLS) |
-| Latency (cold) | ~3–10s | ~2–5s | ~1–2s |
-
-### Shape
-
-```swift
-enum PlaybackSource {
-    case direct(URL)
-    case localFile(URL)
-}
-```
-
-`AVQueuePlayer` accepts both cases identically — the layer above doesn't branch on it.
+If a stream is refused or breaks off, `PlayerStateManager.recover` carries on from the same position with the next provider. If none works, the player says so and points to Download. Stream addresses are cached in memory for 30 minutes, and "Prefetch next video" looks up the next address without downloading the video.
 
 ---
 
@@ -260,18 +208,13 @@ enum PlaybackSource {
 - Files go to `Documents/Downloads/<videoID>.mp4` and are tracked in SwiftData as `DownloadedVideo`.
 - Visible in the Downloads screen, playable offline.
 
-### Playback-side download (the implicit case)
+### Playback never downloads
 
-- Same `ensureDownloaded` call, priority `.userInitiated`, fired by `PlayerStateManager.resolveAndPlay` whenever a user taps Play.
-- This is why every successful playback also produces an offline file — the player's "fetch" *is* a download. Quirk of the architecture, intentional, makes the Downloads tab self-populate as the user watches.
-- Next-up prefetch: `prefetchNextUpcoming()` fires `ensureDownloaded` for the next queue item at `.background` priority. Just one — we don't chain a long preload that would block user taps behind the `PythonRunner` queue.
+Playing a video streams it. The only callers of `ensureDownloaded` are the Download menu entry and a playlist's Download All.
 
-### PythonRunner priority queue
+### Priority
 
-- **`.high` / `.userInitiated`** — play taps. Jumps the line.
-- **`.low` / `.background`** — Download All, queue prefetch.
-- Within priority: FIFO. Cannot preempt the currently-running yt-dlp (Python has no safe interrupt point).
-- This is the fix for "user taps a video while a 50-item playlist Download All is in flight" — without the priority lane the user waits behind the entire batch.
+`YtDlpEngine` runs one command at a time: `.high` (the user is waiting) before `.low` (background), first come, first served within each.
 
 ### Network gate
 
@@ -279,7 +222,7 @@ enum PlaybackSource {
 
 ### Background URL session
 
-- `BackgroundDownloadCoordinator` configures `URLSession(.background(withIdentifier:))` so user-initiated direct-URL downloads (tier 2 strategy 1/2) survive backgrounding.
+- `BackgroundDownloadCoordinator` configures `URLSession(.background(withIdentifier:))` so user-initiated direct-URL downloads survive backgrounding.
 - `BGProcessingTaskRequest` is registered for resuming downloads at next launch.
 
 ### Cache limit
@@ -344,30 +287,33 @@ log.error("Stream extraction failed: \(error.localizedDescription, privacy: .pub
 
 ## 15. Critical workarounds (read before refactoring `Core/`)
 
-### 15.1 PythonRunner — Python-thread-pinning + serial drain
+### 15.1 One Python thread, JSON only
 
-`PythonKit` + CPython assume one thread touches the interpreter — the thread that ran `PythonSupport.initialize()`. A plain `actor` rotates between cooperative-pool workers and Python crashes in `_PyInterpreterState_GET`. Fix: `PythonSerialExecutor` (a custom `SerialExecutor` backed by a serial `DispatchQueue`) — GCD reuses the same worker thread back-to-back for serial-queue jobs.
+The engine is the local Swift package `FreeTube/Engine`:
 
-A plain serial actor isn't enough either: actor methods only guarantee one *body* at a time, but `await` lets another caller in. Fix: strict Task chaining through the `pump()` drain — new tickets enqueue, only one `pump` task drains at a time.
+| Part | Version | Where |
+|---|---|---|
+| Python | 3.13.18 (BeeWare's iOS build) | `Frameworks/Python.xcframework` |
+| yt-dlp, yt-dlp-ejs, certifi | 2026.12.12, 0.9.0, 2026.11.20 | `python/requirements.txt` |
+| FFmpeg, LAME | 9.1, 3.100 | `scripts/build-ffmpeg.sh` |
 
-### 15.2 FFmpegRunner — ffmpeg C library serialization
+`Engine/scripts/bootstrap.sh` fetches and builds these; they are not in git. The "Install Python" build phase copies Python and yt-dlp into the app.
 
-`FFmpegSupport.ffmpeg(_:)` is not thread-safe. The `+faststart` post-pass walks global I/O buffers and crashes with `EXC_BAD_ACCESS` on concurrent calls. `setjmp`/`longjmp` in the Hook.m shim has undefined behavior across concurrent calls. Fix: `FFmpegRunner.shared.run(args)` serializes all ffmpeg calls through a chained `Task` FIFO. **Every** ffmpeg invocation goes through this actor.
+CPython 3.12+ keeps its state per thread, so `YtDlpEngine` owns the only thread that calls Python. Only JSON text crosses the boundary (`CFreeTubePython.c`, `freetube_engine.py`). Don't bring back PythonKit: releasing a Python object on another thread crashes.
 
-### 15.3 yt-dlp's ffmpeg merger hangs on iOS
+`Engine/tests/run_tests.py` checks the shipped C and Python code on a desktop. Run it after every yt-dlp or Python update.
 
-`subprocess.Popen.communicate` against ffmpeg never returns from inside the embedded Python on iOS — `longjmp` tears through the Python interpreter's stack. Fix: pass `--ffmpeg-location /dev/null/no-ffmpeg` to yt-dlp so it fails-fast at probe time instead of hanging. We mux ourselves with direct `FFmpegRunner` calls afterwards. Same reason `--postprocessor` flags must not request anything ffmpeg-backed inside yt-dlp.
+### 15.2 FFmpegRunner
 
-### 15.4 yt-dlp PoT / n-cipher reality
+The ffmpeg tool keeps its state in global variables, so every call goes through `FFmpegRunner`, one at a time. `build-ffmpeg.sh` turns the tool's `main` into a function and resets that state before each run. `Engine/tests/ffmpeg_repeat.c` checks this.
 
-YouTube has been enforcing Proof-of-Origin Tokens and rotating the `n`-parameter cipher in player.js on a 2–8-week cadence. Symptoms in logs:
-- `n challenge solving failed: Some formats may be missing.`
-- `Could not get n-parameter function.`
-- `HTTP Error 403: Forbidden` on download.
+### 15.3 No processes on iOS
 
-**N-cipher: solved in-process via JavaScriptCore.** See §15.11 — `PythonJSBridge` fakes a `deno` runtime to yt-dlp using `JSContext`, and ships `yt-dlp-ejs` solver scripts in `Resources/`. The "n challenge solving failed" warnings should no longer fire for normal videos. The solver bundle (`yt-dlp-ejs 0.8.0`) needs re-pulling when YouTube rotates the cipher faster than yt-dlp's vendored regexes can match.
+`freetube_engine.py` replaces `subprocess.Popen`. Only a virtual `deno` exists; ffmpeg is "not installed", so yt-dlp never tries to merge. Swift does that in `muxToDestination`.
 
-**PoT: still unsolved.** Proof-of-Origin Tokens require attesting to YouTube via a Play Integrity / DroidGuard / WidevineCDM challenge — not something a JS runtime alone can answer. Tier 3 streaming (HLS or direct progressive URL from `VideoInfosResponse`) remains the user-facing safety net for PoT-locked content (typically kids/family videos, some music labels).
+### 15.4 YouTube clients and tokens
+
+YouTube asks most clients for a proof-of-origin token, which the app can't make. Leave yt-dlp's own client choice alone for downloads: its defaults follow YouTube's changes. A hard-coded list went stale within months.
 
 ### 15.5 AVQueuePlayer + `replaceCurrentItem` is a no-op when queue is empty
 
@@ -393,23 +339,9 @@ YouTubeKit's `subscribeStatus` doesn't follow `pageHeaderRenderer` entity-key in
 
 `FileManager.fileExists` inside `Menu` bodies (e.g. `localFile(for:)`) fires hundreds of times per second under the player view's KVO storm. The function itself is cheap; logging from it is not. Generally: anything called from a re-evaluating body should be allocation-free and log-free.
 
-### 15.11 JavaScriptCore as yt-dlp's `deno` runtime
+### 15.11 JavaScriptCore as yt-dlp's `deno`
 
-YouTube serves stream URLs whose `n` parameter is obfuscated by a transform function defined in player.js. yt-dlp's solver (the `EJS` framework, package `yt-dlp-ejs`) extracts that JS, builds a script, and pipes it to an external JS runtime — `deno`, `node`, `bun`, or `qjs`. No such binary exists on iOS. Without intercepting this, the user sees `n challenge solving failed` followed by 403s at the CDN.
-
-We fake `deno` to yt-dlp using `JavaScriptCore`. The bridge is **five pieces**, all installed by `PythonJSBridge.install()` at exactly one splice point inside our forked `freetube_yt_dlp(...)` entry — between `YtDlp()`'s init (which runs YoutubeDL-iOS's `injectFakePopen`) and `ydl.download` (which triggers JSC provider registration):
-
-1. **`builtins.eval_js(code: str) -> str`** — Python-callable hook that runs JS via `JSEvaluator.evaluate(_:)`. The caller's source is wrapped in an IIFE that fakes a `console` global (capturing `console.log` args to an array) and returns the joined captures, so yt-dlp's `console.log(JSON.stringify(jsc({...})))` payload works unchanged.
-
-2. **`yt_dlp_ejs` sys.modules shim** — yt-dlp gates the whole EJS path on `from yt_dlp.dependencies import yt_dlp_ejs as _has_ejs` being truthy. We synthesize three modules (`yt_dlp_ejs`, `.yt`, `.yt.solver`) in `sys.modules` with the package's exact API — `version`, `core()`, `lib()` — reading from our bundled `core.min.js` (the N/SIG solver, ~7 KB) and `lib.min.js` (meriyah + astring bundle, ~152 KB) via `EJSResources`. We also rebind `yt_dlp.dependencies.yt_dlp_ejs` after the fact in case it was imported before us.
-
-3. **`DenoJsRuntime._info` monkey-patch** — yt-dlp normally spawns `deno --version` and parses stdout to populate `_js_runtimes['deno'].info`. We replace `_info` to return `JsRuntimeInfo(name='deno', version='2.0.0', version_tuple=(2,0,0), supported=True)` without any subprocess call.
-
-4. **Pop class monkey-patch (not `subprocess.Popen`)** — YoutubeDL-iOS replaces `subprocess.Popen` with its ffmpeg-only `Pop` class at init time. Then `yt_dlp.utils.Popen` declares `class Popen(subprocess.Popen):` — which captures `Pop` as its base **at class definition time, frozen**. Rebinding `subprocess.Popen` later would NOT change that MRO. The fix is to monkey-patch `Pop.__init__` and `Pop.communicate` directly; `yt_dlp.utils.Popen` looks up methods dynamically via `super()`, so calls now hit our extended handlers. For argv[0] equal to our fake path (`/dev/null/freetube-deno`), we capture stdin, pass to `builtins.eval_js`, return the JS result on stdout. Everything else falls through to the original `Pop` (preserving ffmpeg passthrough).
-
-5. **`js_runtimes` ydl_opt** — even with the runtime detection stubbed, yt-dlp's `_js_runtimes` dict only gets populated from the `js_runtimes` ydl_opt. `FreeTubeYtDlp.swift` adds `ydl_opts["js_runtimes"] = {"deno": {"path": fakeDenoPath}}` so the dict has an entry to apply (3) to.
-
-**Maintenance:** when YoutubeDL-iOS bumps its yt-dlp version, re-pull `yt-dlp-ejs` from PyPI to match (check upstream `vendor.HASHES`), update `EJSResources.version`, drop new `core.min.js`/`lib.min.js` into `Resources/`. yt-dlp validates major/minor version of the script against its embedded `_SCRIPT_VERSION`; mismatch silently disables the EJS path.
+yt-dlp solves YouTube's signature challenges with scripts from `yt-dlp-ejs`, run by a JavaScript runtime. `freetube_engine.py` answers yt-dlp's calls to `deno` with `JSEvaluator`. yt-dlp checks the scripts' version and hash, so `yt-dlp-ejs` in `requirements.txt` must be the version yt-dlp's metadata asks for. In-app updates carry their own matching copy.
 
 ### 15.12 `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor` runs anything unannotated on main
 
@@ -424,7 +356,7 @@ Symptom: a yt-dlp download stack shows up on Thread 1 (main) — `_ssl__SSLSocke
 **Fix for new code that touches Python / SSL / JSCore:**
 - Use `Task.detached(priority: .utility) { ... }` to dispatch, never plain `Task { }`. `.detached` is the explicit "do NOT inherit isolation" form.
 - Mark top-level Python-touching async functions `public nonisolated func ...`.
-- Mark enclosing enums / structs `nonisolated` so their static members aren't pulled to main either. `PythonJSBridge`, `JSEvaluator`, `EJSResources`, and `freetube_yt_dlp` all carry `nonisolated`.
+- Mark enclosing enums / structs `nonisolated` so their static members aren't pulled to main either. `YtDlp`, `JSEvaluator`, and `freetube_yt_dlp` all carry `nonisolated`.
 
 This bit twice during the JS-bridge work — the obvious "wrap in `Task`" fix didn't help because the wrapping Task itself was `@MainActor`. Don't revert `Task.detached` back to `Task` without also auditing the surrounding isolation annotations.
 
@@ -435,7 +367,7 @@ This bit twice during the JS-bridge work — the obvious "wrap in `Task`" fix di
 Current state of the implementation. Items marked ✓ are shipped.
 
 - **P0 — MVP playback** ✓
-  - YouTubeKit + YoutubeDL-iOS SPM setup
+  - YouTubeKit SPM setup and local Engine package
   - `HomeService`, `SearchService` (+ autocomplete), `VideoService`
   - Home screen, Search screen, Video detail screen
   - Three-tier playback resolver (yt-dlp / YouTubeKit / streaming HLS)
@@ -456,7 +388,6 @@ Current state of the implementation. Items marked ✓ are shipped.
 - **P3 — Polish** (in flight)
   - Comment translation ✓
   - Localization en / es / ru / fr / de ✓
-  - JavaScriptCore-based n-decoder ✓ (see §15.11 — `PythonJSBridge` fakes deno via JSCore; ships `yt-dlp-ejs` JS in `Resources/`)
   - Custom video controls beyond AVPlayerViewController — not in scope for v1
 
 ---
@@ -501,10 +432,8 @@ If asked to "make it more robust" or "production-ready", point to these realitie
 - YouTube can change its internal API at any time and silently break extraction. There is no SLA.
 - Cookies expire (typically 1-2 weeks of inactivity); the user will need to re-login.
 - N-cipher-locked content downloads in-process via the JSCore bridge (§15.11). PoT-locked content (Play Integrity attestation, not solvable by a JS runtime) still **cannot be downloaded** and falls through to tier 3 streaming. Kids/family content is the usual PoT offender.
-- yt-dlp's HLS downloader needs ffmpeg, which is blocked by §15.3 — yt-dlp picking an HLS-only format fails on iOS. Tier 2/3 take over.
 - IP-level rate limiting from YouTube can hit users on shared networks (CGNAT, VPN). No client-side fix.
 - This codebase intentionally does not implement App Store evasion techniques. Sideload distribution is the assumption.
-- Variant selection in tier 3 HLS streaming honors `preferredQuality.heightCap` only when AVPlayer's adaptive bitrate logic agrees; we don't pre-pick a variant.
 
 ---
 

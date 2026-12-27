@@ -398,7 +398,7 @@ struct PlaylistScreen: View {
     /// Fires off `ensureDownloaded` for every playlist video **in parallel**, fire-and-forget,
     /// so each one gets added to the Downloads queue (DownloadManager.tasks) immediately and the
     /// user sees the whole playlist appear in the Downloads tab. The actual yt-dlp work still
-    /// runs serially behind `PythonRunner`'s FIFO, but the queue list reflects everything that
+    /// runs serially behind the engine's queue, but the queue list reflects everything that
     /// needs to happen, which is what the user wants to see.
     ///
     /// Sequential `await`-in-a-loop (the previous implementation) only enqueued the next item

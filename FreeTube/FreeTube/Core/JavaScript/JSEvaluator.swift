@@ -9,9 +9,8 @@ import JavaScriptCore
 /// via subprocess.Popen; on iOS there's no such binary, so yt-dlp gives up (the `n challenge
 /// solving failed` warnings in our logs) and serves URLs that subsequently 403 at YouTube's CDN.
 ///
-/// This evaluator is the foundation of the JS-runtime path. Later phases of the work plan wire
-/// it into a Python-level subprocess.Popen replacement so yt-dlp's existing `deno` integration
-/// transparently routes through here.
+/// `YtDlp.configure()` hands this evaluator to the engine, which presents it to yt-dlp as its `deno`
+/// runtime (see `Engine/python/freetube_engine.py`).
 ///
 /// **Contract for callers:**
 /// - Each call is synchronous, independent, and short-lived. A fresh `JSContext` is allocated
@@ -21,9 +20,7 @@ import JavaScriptCore
 ///     `(function(){ return decode('abc'); })()`.
 /// - JavaScript exceptions are captured via `context.exceptionHandler` and re-thrown as
 ///   `JSEvaluator.Error.scriptError`.
-/// - JSContext itself is thread-safe for concurrent use, but we expect callers to drive it
-///   from a single thread (typically `PythonRunner`'s `PythonSerialExecutor` so that PythonKit
-///   interop stays single-threaded — CLAUDE.md §15.1).
+/// - Call it from a thread with a large stack; the parser recurses deeply. The engine's has 16 MB.
 ///
 /// **What it can run:** pure ES6 JavaScript (math, string manipulation, array methods, regex,
 /// Function constructors, JSON). What it can't run: the DOM, fetch, `crypto.subtle`, `setTimeout`

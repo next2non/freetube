@@ -11,19 +11,14 @@ final class AppEnvironment {
     init() {
         // Touch `LogFileWriter.shared` first so the file-logging writer (if enabled)
         // captures every subsequent line in this init — audio session setup, remote
-        // commands, BG task registration, yt-dlp TTL refresh. The writer's own first
+        // commands. The writer's own first
         // entry timestamp is set to "1 minute ago" so it also grabs the pre-init logs
         // from app startup.
         _ = LogFileWriter.shared
         AudioSessionConfigurator.configure()
         RemoteCommandCenter.wire(to: playerStateManager)
-        BackgroundDownloadCoordinator.shared.registerBackgroundTasks()
-        // Non-blocking weekly TTL check on the locally-cached yt-dlp Python module. If the
-        // cached copy is older than 7 days, fetch the latest from GitHub Releases in the
-        // background. Doesn't interfere with the next playback attempt — the download is
-        // detached and the cached copy stays usable until the new one fully lands. See
-        // `YtDlpUpdater` for the longer rationale.
-        YtDlpUpdater.shared.refreshIfStale()
+        YtDlp.configure()
+        EngineSelfTest.runIfRequested()
         #if DEBUG
         runJavaScriptCoreSmokeTest()
         #endif

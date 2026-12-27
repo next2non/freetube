@@ -1,22 +1,32 @@
 import Foundation
 
 enum PlaybackSource: Sendable, Hashable {
-    case direct(URL)
+    /// A stream AVPlayer opens over the network. Nothing is saved.
+    case stream(URL, from: StreamProvider)
+    /// A video the user downloaded earlier.
     case localFile(URL)
-    /// Separate video-only + audio-only streams that the player must stitch together via
-    /// `AVMutableComposition`. This is how YouTube delivers most non-music VOD on the iOS-client
-    /// endpoint — combined "progressive" formats and HLS manifests are reserved for a small subset.
-    case composite(video: URL, audio: URL)
 
     var url: URL {
         switch self {
-        case .direct(let url): return url
+        case .stream(let url, _): return url
         case .localFile(let url): return url
-        case .composite(let video, _): return video
         }
     }
 }
 
+/// Ways to find a stream, in the order they are tried.
+enum StreamProvider: Int, CaseIterable, Sendable {
+    /// One direct request to YouTube. Fastest.
+    case vision
+    /// yt-dlp. Slower, but the one that keeps up with YouTube's changes.
+    case ytDlp
+    /// YouTubeKit's iOS and TV clients.
+    case youTubeKit
+}
+
 protocol PlaybackResolving {
-    func resolve(videoID: String, quality: VideoQuality) async throws -> PlaybackSource
+    /// - Parameter after: skip this provider and the ones before it. Used when its stream wouldn't play.
+    func resolve(videoID: String, quality: VideoQuality, after: StreamProvider?) async throws -> PlaybackSource
+    /// Looks up a stream ahead of time so it opens at once later. Downloads no video.
+    func prepare(videoID: String, quality: VideoQuality) async
 }

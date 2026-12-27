@@ -9,6 +9,7 @@ import OSLog
 /// the row's main tap target.
 ///
 /// Auth-gating rules (per product spec):
+///   - Download: shown until the video is saved on the device
 ///   - Open in browser, Copy URL: always shown
 ///   - Open in… : shown only when the video has a local downloaded file
 ///   - Add to favorites / Remove from favorites: shown only when signed in
@@ -53,6 +54,7 @@ struct VideoMoreActionsMenu: View {
 
     @ViewBuilder
     private var menuContent: some View {
+        DownloadMenuButton(video: video)
         Button {
             if let url = watchURL { UIApplication.shared.open(url) }
         } label: {

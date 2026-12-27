@@ -118,7 +118,7 @@ final class FetchViewModel {
         if let job = URLDownloadManager.shared.jobs[entry.url] {
             switch job.state {
             case .queued:
-                return .downloading(progress: 0, phase: "Queued")
+                return .downloading(progress: nil, phase: "Queued")
             case .downloading(let p, let phase):
                 return .downloading(progress: p, phase: phase)
             case .processing(let msg):

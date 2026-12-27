@@ -63,7 +63,7 @@ struct DownloadProgressOverlay: View {
     /// - "Processing video…" between phases (yt-dlp switching from video → audio, or post-download mux)
     /// - "Downloading…" as a generic fallback
     private func label(for progress: Double?, phase: String?) -> String {
-        guard let progress else { return "Processing video…" }
+        guard let progress else { return phase ?? "Preparing video…" }
         let percent = Int(progress * 100)
         if let phase, phase == "video" || phase == "audio" {
             return "Downloading \(phase) \(percent)%"

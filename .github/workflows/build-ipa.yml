@@ -47,7 +47,7 @@ jobs:
             "$models/Video.swift" "$models/VideoQuality.swift" "$models/VideoFormat.swift" \
             "$models/VideoInfo.swift" "$models/RemoteMedia.swift" "$models/MediaSource.swift" \
             "$models/MediaExtractionFailure.swift" "$models/RemoteMediaDecoder.swift" \
-            "$models/ExtractorSessionCookie.swift" \
+            "$models/ExtractorSessionCookie.swift" "$models/TransferProgress.swift" \
             tests/MediaSourceTests.swift -o /tmp/freetube-source-tests
           /tmp/freetube-source-tests | tee diagnostics/media-source-tests.txt
 

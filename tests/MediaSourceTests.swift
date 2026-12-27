@@ -3,6 +3,17 @@ import Foundation
 @main
 struct MediaSourceTests {
     static func main() throws {
+        // Native bytes, missing totals, extractor estimates, fragments, and HLS timestamps.
+        precondition(TransferProgress.fraction(received: 20, total: 100) == 0.2)
+        precondition(TransferProgress.fraction(received: 20, total: nil, estimate: 80) == 0.25)
+        precondition(TransferProgress.fraction(received: 20, total: 0, fragmentIndex: 2, fragmentCount: 5) == 0.4)
+        precondition(TransferProgress.fraction(received: 20, total: -1) == nil)
+        precondition(TransferProgress.fraction(received: 200, total: 100) == 1)
+        precondition(TransferProgress.ffmpegFraction(report: "out_time_us=20000000\nprogress=continue\n", duration: 100) == 0.2)
+        precondition(TransferProgress.ffmpegFraction(report: "out_time_ms=25000000\nprogress=continue\n", duration: 100) == 0.25)
+        precondition(TransferProgress.ffmpegFraction(report: "out_time_us=N/A\n", duration: 100) == nil)
+        precondition(TransferProgress.ffmpegFraction(report: "out_time_us=20000000", duration: 100) == nil)
+        precondition(TransferProgress.ffmpegFraction(report: "out_time_us=20000000\n", duration: 0) == nil)
         let hls = URL(string: "https://example.invalid/master.m3u8")
         let combined = URL(string: "https://example.invalid/combined.mp4")
         let separateVideo = URL(string: "https://example.invalid/video.mp4")

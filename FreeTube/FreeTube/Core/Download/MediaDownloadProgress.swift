@@ -6,7 +6,10 @@ import Foundation
 nonisolated final class MediaDownloadProgress: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let progress: @Sendable (Int64, Int64) -> Void
 
-    init(progress: @escaping @Sendable (Int64, Int64) -> Void) {
+    private let sizeHint: Int64?
+
+    init(sizeHint: Int64? = nil, progress: @escaping @Sendable (Int64, Int64) -> Void) {
+        self.sizeHint = sizeHint
         self.progress = progress
         super.init()
     }
@@ -14,7 +17,7 @@ nonisolated final class MediaDownloadProgress: NSObject, URLSessionDownloadDeleg
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                     didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
                     totalBytesExpectedToWrite: Int64) {
-        progress(totalBytesWritten, totalBytesExpectedToWrite)
+        progress(totalBytesWritten, totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : (sizeHint ?? -1))
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
@@ -66,7 +69,7 @@ nonisolated enum MediaFileTransfer {
             }
         }
         try Task.checkCancellation()
-        let delegate = MediaDownloadProgress(progress: progress)
+        let delegate = MediaDownloadProgress(sizeHint: sizeHint, progress: progress)
         let (temporary, response) = try await URLSession.shared.download(for: request, delegate: delegate)
         defer { try? FileManager.default.removeItem(at: temporary) }
         try Task.checkCancellation()
@@ -81,6 +84,7 @@ nonisolated enum MediaFileTransfer {
             }
         }
         try FileManager.default.moveItem(at: temporary, to: destination)
+        progress(bytes, bytes)
     }
 
     private static func ranges(request: URLRequest, length: Int64, validator: String, count: Int,
@@ -88,6 +92,7 @@ nonisolated enum MediaFileTransfer {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("FreeTubeRanges-\(UUID())", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
+        let reporter = RangeProgressReporter(length: length, progress: progress)
         let completed = try await withThrowingTaskGroup(of: (Int, Int64).self) { group in
             for index in 0..<count {
                 let start = length / Int64(count) * Int64(index)
@@ -97,7 +102,10 @@ nonisolated enum MediaFileTransfer {
                 partial.setValue(validator, forHTTPHeaderField: "If-Range")
                 let piece = folder.appendingPathComponent(String(index))
                 group.addTask {
-                    let (temporary, response) = try await URLSession.shared.download(for: partial)
+                    let delegate = MediaDownloadProgress { written, _ in
+                        reporter.report(index: index, bytes: min(written, end - start + 1))
+                    }
+                    let (temporary, response) = try await URLSession.shared.download(for: partial, delegate: delegate)
                     defer { try? FileManager.default.removeItem(at: temporary) }
                     let http = try validate(response)
                     guard http.statusCode == 206,
@@ -110,9 +118,9 @@ nonisolated enum MediaFileTransfer {
                 }
             }
             var written: Int64 = 0
-            for try await (_, bytes) in group {
+            for try await (index, bytes) in group {
                 written += bytes
-                progress(written, length)
+                reporter.report(index: index, bytes: bytes)
             }
             return written
         }
@@ -133,6 +141,7 @@ nonisolated enum MediaFileTransfer {
         } catch { try? handle.close(); throw error }
         guard try size(of: assembled) == length else { throw Failure.incomplete }
         try FileManager.default.moveItem(at: assembled, to: destination)
+        progress(length, length)
     }
 
     private static func size(of url: URL) throws -> Int64 {
@@ -147,5 +156,25 @@ nonisolated enum MediaFileTransfer {
             throw Failure.invalidResponse
         }
         return http
+    }
+}
+
+/// Aggregate live per-range callbacks rather than waiting for entire chunks.
+private nonisolated final class RangeProgressReporter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var bytesByRange: [Int: Int64] = [:]
+    private let length: Int64
+    private let progress: @Sendable (Int64, Int64) -> Void
+
+    init(length: Int64, progress: @escaping @Sendable (Int64, Int64) -> Void) {
+        self.length = length
+        self.progress = progress
+    }
+
+    func report(index: Int, bytes: Int64) {
+        lock.lock()
+        defer { lock.unlock() }
+        bytesByRange[index] = max(bytesByRange[index] ?? 0, bytes)
+        progress(bytesByRange.values.reduce(0, +), length)
     }
 }

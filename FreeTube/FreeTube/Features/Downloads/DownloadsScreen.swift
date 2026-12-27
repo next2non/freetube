@@ -50,8 +50,7 @@ struct DownloadsScreen: View {
     private var inProgress: [DownloadTaskSnapshot] {
         model.manager.activeTasks.filter { snapshot in
             switch snapshot.state {
-            case .queued, .downloading, .paused, .failed: return true
-            case .completed: return false
+            case .queued, .downloading, .processing, .paused, .failed, .completed: return true
             }
         }
     }
@@ -199,15 +198,26 @@ struct DownloadsScreen: View {
         switch state {
         case .queued:
             Text("Queued").font(.caption).foregroundStyle(.secondary)
-        case .downloading(let value):
+        case .downloading(let value, let phase):
             VStack(alignment: .leading, spacing: 2) {
-                ProgressView(value: value)
-                Text("\(Int(value * 100))%").font(.caption2).foregroundStyle(.secondary)
+                if let value {
+                    ProgressView(value: value)
+                    Text("\(Int(value * 100))% · \(phase ?? "Downloading")")
+                        .font(.caption2).foregroundStyle(.secondary)
+                } else {
+                    ProgressView()
+                    Text(phase ?? "Downloading…").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+        case .processing(let phase):
+            HStack {
+                ProgressView()
+                Text(phase).font(.caption).foregroundStyle(.secondary)
             }
         case .paused:
             Text("Paused").font(.caption).foregroundStyle(.secondary)
         case .completed:
-            Text("Completed").font(.caption).foregroundStyle(.green)
+            Text("100% · Completed").font(.caption).foregroundStyle(.green)
         case .failed(let message):
             Text(message).font(.caption).foregroundStyle(.red)
         }

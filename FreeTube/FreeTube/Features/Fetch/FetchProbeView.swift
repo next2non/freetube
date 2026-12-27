@@ -521,11 +521,11 @@ struct FetchJobRow: View {
             if let phase, let progress {
                 Text(verbatim: "\(phase) · \(Int(progress * 100))%")
             } else if let phase {
-                Text("\(phase) · streaming…")
+                Text("\(phase) · downloading…")
             } else if let progress {
                 Text(verbatim: "\(Int(progress * 100))%")
             } else {
-                Text("Streaming…")
+                Text("Downloading…")
             }
         case .processing(let msg): Text(msg)
         case .completed(let url): Text("Saved to \(url.lastPathComponent)").lineLimit(1)

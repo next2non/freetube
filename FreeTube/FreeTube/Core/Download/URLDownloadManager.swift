@@ -128,16 +128,13 @@ final class URLDownloadManager {
         return key
     }
 
-    /// Bridge between `FetchJob.State` and `DownloadTaskSnapshot.State`. Indeterminate
-    /// (HLS/DASH) progress is published as 0 since the shared snapshot type doesn't model
-    /// it — the transfer queue row shows an empty progress bar; users with HLS downloads
-    /// can see the row but not a percent.
+    /// Preserve indeterminate progress and post-processing in the shared queue.
     private func publishExternalSnapshot(originalURL: String, title: String, state: FetchJob.State) {
         let snapshotState: DownloadTaskSnapshot.State = {
             switch state {
             case .queued: return .queued
-            case .downloading(let p, _): return .downloading(progress: p ?? 0)
-            case .processing: return .downloading(progress: 0) // shows spinner-ish bar
+            case .downloading(let p, let phase): return .downloading(progress: p, phase: phase)
+            case .processing(let phase): return .processing(phase)
             case .completed(let url): return .completed(url)
             case .failed(let msg): return .failed(msg)
             }
@@ -301,10 +298,10 @@ final class URLDownloadManager {
         switch mode {
         case .single(let format, let audioOnly):
             output = try await downloadSingle(format: format, audioOnly: audioOnly, conversion: conversion,
-                                              baseName: baseName, staging: staging, key: key, fragments: fragments)
+                                              baseName: baseName, staging: staging, key: key, fragments: fragments, duration: media.duration)
         case .adaptive(let videoFmt, let audioFmt):
             output = try await downloadAdaptive(video: videoFmt, audio: audioFmt, conversion: conversion,
-                                                baseName: baseName, staging: staging, key: key, fragments: fragments)
+                                                baseName: baseName, staging: staging, key: key, fragments: fragments, duration: media.duration)
         }
         try Task.checkCancellation()
         guard Self.nonempty(output) else { throw FetchError.invalidMedia }
@@ -333,8 +330,12 @@ final class URLDownloadManager {
     }
 
     private nonisolated func downloadSingle(format: RemoteFormat, audioOnly: Bool, conversion: ConversionOptions,
-                                             baseName: String, staging: URL, key: String, fragments: Int) async throws -> URL {
-        let source = try await downloadAny(format: format, staging: staging, key: key, phase: "Media", fragments: fragments)
+                                             baseName: String, staging: URL, key: String, fragments: Int, duration: Double?) async throws -> URL {
+        let phase = format.protocolKind == .https ? "Media" : "Media (estimated)"
+        let meter = try await beginProgress(key: key, phase: phase, weights: ["media": 1])
+        let source = try await downloadAny(format: format, staging: staging, key: key, meter: meter,
+                                           track: "media", fragments: fragments, duration: duration)
+        try await updateState(key: key, .processing("Preparing media…"))
         let ext = audioOnly ? (conversion.audioToMP3 ? "mp3" : Self.safeExtension(source.pathExtension)) : "mp4"
         let destination = staging.appendingPathComponent("\(baseName).\(ext)")
         let nativeMP4 = source.pathExtension.lowercased() == "mp4" && (!format.hasAudio || Self.isAAC(format.acodec))
@@ -345,7 +346,6 @@ final class URLDownloadManager {
             try FileManager.default.moveItem(at: source, to: destination)
             return destination
         }
-        try await updateState(key: key, .processing("Preparing media…"))
         var args = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "warning", "-i", source.path]
         if audioOnly {
             args += ["-vn", "-map", "0:a:0"] + Self.audioCodecArgs(codec: format.acodec, conversion: conversion, mp4: ext == "m4a")
@@ -360,11 +360,18 @@ final class URLDownloadManager {
     }
 
     private nonisolated func downloadAdaptive(video: RemoteFormat, audio: RemoteFormat, conversion: ConversionOptions,
-                                               baseName: String, staging: URL, key: String, fragments: Int) async throws -> URL {
+                                               baseName: String, staging: URL, key: String, fragments: Int, duration: Double?) async throws -> URL {
         // Separate native files can transfer simultaneously; Python calls remain serialized.
-        async let videoFile = downloadAny(format: video, staging: staging, key: key, phase: "Video", fragments: fragments)
-        async let audioFile = downloadAny(format: audio, staging: staging, key: key, phase: "Audio",
-                                          fragments: video.protocolKind == .https && audio.protocolKind == .https ? 1 : fragments)
+        let weights: [String: Double]
+        if let v = video.filesize, v > 0, let a = audio.filesize, a > 0 {
+            weights = ["video": Double(v), "audio": Double(a)]
+        } else { weights = ["video": 1, "audio": 1] }
+        let meter = try await beginProgress(key: key, phase: "Video + audio (estimated)", weights: weights)
+        async let videoFile = downloadAny(format: video, staging: staging, key: key, meter: meter,
+                                          track: "video", fragments: fragments, duration: duration)
+        async let audioFile = downloadAny(format: audio, staging: staging, key: key, meter: meter, track: "audio",
+                                          fragments: video.protocolKind == .https && audio.protocolKind == .https ? 1 : fragments,
+                                          duration: duration)
         let (v, a) = try await (videoFile, audioFile)
         try await updateState(key: key, .processing("Combining video + audio…"))
         let destination = staging.appendingPathComponent("\(baseName).mp4")
@@ -377,30 +384,27 @@ final class URLDownloadManager {
         return destination
     }
 
-    private nonisolated func runFFmpeg(_ args: [String], destination: URL) async throws {
+    private nonisolated func runFFmpeg(_ args: [String], destination: URL, duration: Double? = nil,
+                                      progress: (@Sendable (Double) -> Void)? = nil) async throws {
         try Task.checkCancellation()
-        let exit = await FFmpegRunner.shared.run(args)
+        let exit = await FFmpegRunner.shared.run(args, duration: duration, progress: progress)
         try Task.checkCancellation()
         guard exit == 0, Self.nonempty(destination) else { throw FetchError.muxFailed(exit: Int(exit)) }
     }
 
-    private nonisolated func downloadAny(format: RemoteFormat, staging: URL, key: String, phase: String,
-                                          fragments: Int) async throws -> URL {
+    private nonisolated func downloadAny(format: RemoteFormat, staging: URL, key: String, meter: TransferProgressMeter,
+                                          track: String, fragments: Int, duration: Double?) async throws -> URL {
         guard format.protocolKind != .unsupported else { throw FetchError.unsupportedProtocol(format.rawProtocol) }
         let folder = staging.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try await updateState(key: key, .downloading(progress: nil, phase: phase))
         if format.protocolKind == .https, let url = format.url {
             let file = folder.appendingPathComponent("media.\(Self.safeExtension(format.ext))")
             do {
                 try await MediaFileTransfer.fetch(url: url, userAgent: format.userAgent, destination: file,
-                                                  sizeHint: format.filesize, parallelism: fragments) { [weak self] written, total in
-                    guard total > 0 else { return }
-                    Task { @MainActor [weak self] in
-                        guard let self, case .some(.downloading) = self.jobs[key]?.state else { return }
-                        try? await self.updateState(key: key, .downloading(progress: min(1, Double(written) / Double(total)), phase: phase))
-                    }
+                                                  sizeHint: format.filesize, parallelism: fragments) { written, total in
+                    meter.report(track: track, fraction: TransferProgress.fraction(received: written, total: total))
                 }
+                meter.report(track: track, fraction: 1)
                 return file
             } catch {
                 try Task.checkCancellation()
@@ -417,19 +421,17 @@ final class URLDownloadManager {
                     "--hls-prefer-native", "--concurrent-fragments", String(fragments),
                     "-f", format.id, "-o", template, "--", key]
         do {
-            try await PythonRunner.shared.run(argv: argv, progress: { [weak self] info in
-                let written = Int(info["downloaded_bytes"] ?? 0) ?? 0
-                let total = Int(info["total_bytes"] ?? info["total_bytes_estimate"] ?? 0) ?? 0
-                guard total > 0 else { return }
-                Task { @MainActor [weak self] in
-                    guard let self, case .some(.downloading) = self.jobs[key]?.state else { return }
-                    try? await self.updateState(key: key, .downloading(progress: min(1, Double(written) / Double(total)), phase: phase))
-                }
+            try await PythonRunner.shared.run(argv: argv, progress: { event in
+                guard event.status == "downloading" || event.status == "finished" else { return }
+                meter.report(track: track, fraction: event.fraction)
             }, log: { _, _ in })
             try Task.checkCancellation()
             let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])
             if let file = files.first(where: { $0.deletingPathExtension().lastPathComponent == "selected" &&
-                !["part", "ytdl", "json"].contains($0.pathExtension.lowercased()) && Self.nonempty($0) }) { return file }
+                !["part", "ytdl", "json"].contains($0.pathExtension.lowercased()) && Self.nonempty($0) }) {
+                meter.report(track: track, fraction: 1)
+                return file
+            }
         } catch {
             try Task.checkCancellation()
             if let failure = error as? MediaExtractionFailure, failure.shouldStopRetrying { throw failure }
@@ -447,7 +449,10 @@ final class URLDownloadManager {
             args += ["-c:v", "copy"]
             if format.hasAudio { args += Self.audioCodecArgs(codec: format.acodec, conversion: ConversionOptions(), mp4: true) }
             args += ["-movflags", "+faststart", output.path]
-            try await runFFmpeg(args, destination: output)
+            try await runFFmpeg(args, destination: output, duration: duration) { fraction in
+                meter.report(track: track, fraction: fraction)
+            }
+            meter.report(track: track, fraction: 1)
             return output
         }
         throw FetchError.noMedia
@@ -484,6 +489,18 @@ final class URLDownloadManager {
     }
 
     // MARK: - State helpers
+
+    private func beginProgress(key: String, phase: String, weights: [String: Double]) async throws -> TransferProgressMeter {
+        guard let startedAt = jobs[key]?.startedAt else { throw CancellationError() }
+        try await updateState(key: key, .downloading(progress: nil, phase: phase))
+        return TransferProgressMeter(weights: weights) { [weak self] fraction in
+            Task { @MainActor [weak self] in
+                guard let self, self.jobs[key]?.startedAt == startedAt,
+                      case .some(.downloading(let current, _)) = self.jobs[key]?.state else { return }
+                try? await self.updateState(key: key, .downloading(progress: max(current ?? 0, fraction), phase: phase))
+            }
+        }
+    }
 
     private func updateState(key: String, _ state: FetchJob.State) async throws {
         try Task.checkCancellation()

@@ -448,7 +448,7 @@ final class PlayerStateManager {
         // Only after exhausting native streaming do we save a file, if the user allows it.
         if !opened && !stopRetrying && preferences.downloadIfStreamingFails && !video.isLive {
             player.removeAllItems()
-            loadState = .downloading(progress: 0, phase: "fallback")
+            loadState = .downloading(progress: nil, phase: "fallback")
             startProgressObservation(for: video.id)
             do {
                 let local = try await DownloadManager.shared.ensureDownloaded(

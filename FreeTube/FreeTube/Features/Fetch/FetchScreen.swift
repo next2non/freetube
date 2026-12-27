@@ -244,8 +244,8 @@ struct FetchQueueRow: View {
     /// (ffmpeg HLS pass). The phase suffix is dropped when it's empty so we don't print " · ".
     private func downloadingCaption(progress: Double?, phase: String?) -> String {
         let prefix: String
-        if let progress, progress > 0 {
-            let pct = Int((progress * 100).rounded())
+        if let progress {
+            let pct = Int(progress * 100)
             prefix = String(format: String(localized: "Downloading %lld%%"), pct)
         } else {
             prefix = String(localized: "Downloading")

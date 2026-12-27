@@ -191,7 +191,7 @@ struct RootView: View {
         case .resolving:
             return "Preparing…"
         case .downloading(let progress, let phase):
-            guard let progress else { return "Processing…" }
+            guard let progress else { return phase ?? "Preparing…" }
             let percent = Int(progress * 100)
             if let phase, phase == "video" || phase == "audio" {
                 return "Downloading \(phase) \(percent)%"
@@ -315,7 +315,7 @@ struct PopupContentWrapper: View {
         case .resolving:
             return "Preparing…"
         case .downloading(let progress, let phase):
-            guard let progress else { return "Processing…" }
+            guard let progress else { return phase ?? "Preparing…" }
             let percent = Int(progress * 100)
             if let phase, phase == "video" || phase == "audio" {
                 return "Downloading \(phase) \(percent)%"

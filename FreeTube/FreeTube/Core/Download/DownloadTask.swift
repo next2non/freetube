@@ -18,7 +18,8 @@ enum DownloadPriority: Sendable {
 struct DownloadTaskSnapshot: Identifiable, Sendable {
     enum State: Sendable, Equatable {
         case queued
-        case downloading(progress: Double)
+        case downloading(progress: Double?, phase: String?)
+        case processing(String)
         case paused
         case completed(URL)
         case failed(String)

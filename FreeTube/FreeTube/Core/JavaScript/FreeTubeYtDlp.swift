@@ -5,9 +5,9 @@ import PythonKit
 /// Direct yt-dlp API wrapper for the experimental CPython 3.13 runtime. All calls,
 /// including conversion of Python objects, take place inside PythonRunner's GIL scope.
 @available(iOS 17.0, *)
-public nonisolated func freetube_yt_dlp(
+nonisolated func freetube_yt_dlp(
     argv: [String],
-    progress: @escaping @Sendable ([String: PythonObject]) -> Void,
+    progress: @escaping @Sendable (ExtractorProgress) -> Void,
     log: @escaping @Sendable (String, String) -> Void
 ) throws {
     try YtDlpRuntime.prepare()
@@ -22,8 +22,16 @@ public nonisolated func freetube_yt_dlp(
         "error": PythonInstanceMethod { args in log("error", String(args[1]) ?? ""); return Python.None }
     ]).pythonObject()
     opts["progress_hooks"] = [PythonFunction { (data: PythonObject) in
-        let values: [String: PythonObject] = Dictionary(data) ?? [:]
-        progress(values)
+        let status = data.checking["status"].flatMap(String.init) ?? ""
+        let track = data.checking["info_dict"].flatMap { $0.checking["format_id"] }
+            .flatMap(String.init) ?? "media"
+        let fraction = TransferProgress.fraction(
+            received: data.checking["downloaded_bytes"].flatMap(Int.init).map { Int64($0) },
+            total: data.checking["total_bytes"].flatMap(Int.init).map { Int64($0) },
+            estimate: data.checking["total_bytes_estimate"].flatMap(Int.init).map { Int64($0) },
+            fragmentIndex: data.checking["fragment_index"].flatMap(Int.init).map { Int64($0) },
+            fragmentCount: data.checking["fragment_count"].flatMap(Int.init).map { Int64($0) })
+        progress(ExtractorProgress(status: status, fraction: status == "finished" ? 1 : fraction, track: track))
         return Python.None
     }.pythonObject]
     configure(opts)

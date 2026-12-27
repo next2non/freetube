@@ -76,7 +76,7 @@ actor PythonRunner {
     /// Default priority is `.low`. Pass `.high` from playback paths where the user is actively
     /// waiting for the video to start (search/home tap, play-next, mini-player resume).
     func run(argv: [String],
-             progress: @escaping @Sendable ([String: PythonObject]) -> Void,
+             progress: @escaping @Sendable (ExtractorProgress) -> Void,
              log ytLog: @escaping @Sendable (String, String) -> Void,
              priority: Priority = .low) async throws {
         log.info("[PythonRunner.run] enqueue priority=\(String(describing: priority), privacy: .public) argv0=\(argv.first ?? "?", privacy: .public)")
@@ -237,7 +237,8 @@ actor FFmpegRunner {
 
     /// Runs ffmpeg with the given argv off the main actor and returns its exit code. Concurrent
     /// callers are queued — they don't run until the previous ffmpeg call has fully returned.
-    func run(_ args: [String]) async -> Int32 {
+    func run(_ args: [String], duration: Double? = nil,
+             progress: (@Sendable (Double) -> Void)? = nil) async -> Int32 {
         let previous = pending
 
         // Detach onto a `.utility` worker so the ffmpeg C work doesn't block the actor's own
@@ -245,7 +246,33 @@ actor FFmpegRunner {
         // first to enforce the serial-FIFO invariant.
         let task = Task<Int32, Never>.detached(priority: .utility) {
             await previous?.value
-            return Int32(ffmpeg(args))
+            guard let duration, duration.isFinite, duration > 0, let progress else {
+                return Int32(ffmpeg(args))
+            }
+            let report = FileManager.default.temporaryDirectory.appendingPathComponent("FreeTubeProgress-\(UUID()).txt")
+            defer { try? FileManager.default.removeItem(at: report) }
+            var monitoredArgs = args
+            monitoredArgs.insert(contentsOf: ["-progress", report.path], at: 1)
+            let monitor = Task.detached(priority: .utility) {
+                while !Task.isCancelled {
+                    if let handle = try? FileHandle(forReadingFrom: report) {
+                        if let end = try? handle.seekToEnd() {
+                            try? handle.seek(toOffset: end > 8192 ? end - 8192 : 0)
+                            if let data = try? handle.readToEnd(), let value = String(data: data, encoding: .utf8),
+                               let fraction = TransferProgress.ffmpegFraction(report: value, duration: duration) {
+                                progress(fraction)
+                            }
+                        }
+                        try? handle.close()
+                    }
+                    do { try await Task.sleep(for: .milliseconds(250)) } catch { break }
+                }
+            }
+            let code = Int32(ffmpeg(monitoredArgs))
+            monitor.cancel()
+            await monitor.value
+            if code == 0 { progress(1) }
+            return code
         }
 
         pending = Task<Void, Never> { _ = await task.value }
@@ -309,16 +336,8 @@ final class DownloadManager: TemporaryDownloading {
 
     private var tasks: [String: DownloadTaskSnapshot] = [:]
 
-    /// Throttles the progress publish stream. yt-dlp emits progress events 5–10× per second per
-    /// active download, and each `publish(snapshot:)` writes to 3 `@Observable` dictionaries plus
-    /// rebuilds `activeTasks`. With several parallel downloads (Download All) the main actor was
-    /// processing 30+ Observable mutations per second, and SwiftUI's per-mutation diff pass was
-    /// what users felt as "scrolling stutters while downloading". We coalesce: if a video's most
-    /// recent publish was less than `progressPublishMinInterval` ago, the new event is dropped.
-    /// The next event arriving after the window catches up automatically, and terminal events
-    /// (`finished` / `error`) bypass throttling entirely so we never miss a completion.
-    private var lastProgressPublishedAt: [String: ContinuousClock.Instant] = [:]
-    private let progressPublishMinInterval: Duration = .milliseconds(200)
+    @ObservationIgnored private var progressAttempts: [String: UUID] = [:]
+    @ObservationIgnored private var extractorProgressTimes: [String: ContinuousClock.Instant] = [:]
 
     /// Coalesces concurrent `ensureDownloaded` calls for the same video so we don't start two
     /// downloads in parallel for the same id (which would race on the destination path).
@@ -437,7 +456,8 @@ final class DownloadManager: TemporaryDownloading {
         defer {
             try? FileManager.default.removeItem(at: staging)
             phaseByVideoID.removeValue(forKey: video.id)
-            lastProgressPublishedAt.removeValue(forKey: video.id)
+            progressAttempts.removeValue(forKey: snapshotID)
+            extractorProgressTimes.removeValue(forKey: snapshotID)
         }
 
         do {
@@ -445,7 +465,7 @@ final class DownloadManager: TemporaryDownloading {
             try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
             publish(snapshot: DownloadTaskSnapshot(id: snapshotID, videoID: video.id, title: video.title,
-                                                    state: .downloading(progress: 0), createdAt: createdAt))
+                                                    state: .downloading(progress: nil, phase: "Finding media…"), createdAt: createdAt))
 
             let resolver = MediaSourceService()
             var attempted = Set<MediaStream>()
@@ -463,13 +483,11 @@ final class DownloadManager: TemporaryDownloading {
                         try Task.checkCancellation()
                         do {
                             try? FileManager.default.removeItem(at: output)
-                            phaseByVideoID[video.id] = stream.kind == .audio ? "audio" : "stream"
-                            if stream.kind == .hls {
-                                try await saveHLS(stream, to: output)
-                            } else {
-                                try await downloadStream(from: stream.url, userAgent: stream.userAgent, to: output,
-                                                         videoID: video.id, snapshotID: snapshotID, title: video.title)
-                            }
+                            let meter = beginProgress(video: video, snapshotID: snapshotID,
+                                                      phase: stream.kind == .audio ? "Audio" : "Video",
+                                                      weights: ["media": 1])
+                            try await downloadStream(from: stream.url, userAgent: stream.userAgent, to: output,
+                                                     meter: meter, track: "media")
                             guard await Self.isPlayableFile(output, quality: quality) else { throw TransferError.invalidMedia }
                             complete = true
                             break
@@ -493,14 +511,14 @@ final class DownloadManager: TemporaryDownloading {
                                     try? FileManager.default.removeItem(at: aFile)
                                 }
                                 do {
-                                    phaseByVideoID[video.id] = "video + audio"
+                                    let meter = beginProgress(video: video, snapshotID: snapshotID,
+                                                              phase: "Video + audio (estimated)", weights: ["video": 1, "audio": 1])
                                     async let videoTransfer: Void = downloadStream(from: v.url, userAgent: v.userAgent, to: vFile,
-                                                             videoID: video.id, snapshotID: snapshotID, title: video.title)
+                                                             meter: meter, track: "video")
                                     async let audioTransfer: Void = downloadStream(from: a.url, userAgent: a.userAgent, to: aFile,
-                                                             videoID: video.id, snapshotID: snapshotID, title: video.title, parallelism: 1)
+                                                             meter: meter, track: "audio", parallelism: 1)
                                     _ = try await (videoTransfer, audioTransfer)
-                                    phaseByVideoID[video.id] = "muxing"
-                                    progressByVideoID.removeValue(forKey: video.id)
+                                    finishTransfer(video: video, snapshotID: snapshotID, phase: "Combining video + audio…")
                                     try await muxToDestination(video: vFile, audio: aFile, destination: output)
                                     guard await Self.isPlayableFile(output, quality: quality) else { throw TransferError.invalidMedia }
                                     complete = true
@@ -518,8 +536,9 @@ final class DownloadManager: TemporaryDownloading {
                             try Task.checkCancellation()
                             do {
                                 try? FileManager.default.removeItem(at: output)
-                                phaseByVideoID[video.id] = "stream"
-                                try await saveHLS(stream, to: output)
+                                let meter = beginProgress(video: video, snapshotID: snapshotID,
+                                                          phase: "Stream (estimated)", weights: ["media": 1])
+                                try await saveHLS(stream, to: output, duration: video.duration, meter: meter)
                                 guard await Self.isPlayableFile(output, quality: quality) else { throw TransferError.invalidMedia }
                                 complete = true
                                 break
@@ -548,6 +567,7 @@ final class DownloadManager: TemporaryDownloading {
 
             try Task.checkCancellation()
             guard complete else { throw lastError }
+            finishTransfer(video: video, snapshotID: snapshotID, phase: "Saving media…")
             // Never expose a partial transfer. Replace an old invalid file only after a
             // verified replacement has been downloaded.
             if FileManager.default.fileExists(atPath: destination.path) {
@@ -608,12 +628,14 @@ final class DownloadManager: TemporaryDownloading {
         }
     }
 
-    private func saveHLS(_ stream: MediaStream, to output: URL) async throws {
+    private func saveHLS(_ stream: MediaStream, to output: URL, duration: Double?, meter: TransferProgressMeter) async throws {
         var args = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-rw_timeout", "20000000"]
         if let agent = stream.userAgent { args += ["-user_agent", agent] }
         args += ["-i", stream.url.absoluteString, "-map", "0:v:0", "-map", "0:a:0",
                  "-c", "copy", "-movflags", "+faststart", output.path]
-        let exit = await FFmpegRunner.shared.run(args)
+        let exit = await FFmpegRunner.shared.run(args, duration: duration) { fraction in
+            meter.report(track: "media", fraction: fraction)
+        }
         guard exit == 0 else { throw TransferError.invalidMedia }
     }
 
@@ -629,21 +651,30 @@ final class DownloadManager: TemporaryDownloading {
                     "--fixup", "never", "--hls-prefer-native", "--concurrent-fragments", String(max(1, min(16, preferences.concurrentFragments))),
                     "-f", Self.formatString(for: quality), "-o", template,
                     "https://www.youtube.com/watch?v=\(video.id)"]
-        try await PythonRunner.shared.run(argv: argv, progress: { [weak self] dict in
-            let status = String(dict["status"] ?? "") ?? ""
-            let downloaded = Int(dict["downloaded_bytes"] ?? 0) ?? 0
-            let total = Int(dict["total_bytes"] ?? dict["total_bytes_estimate"] ?? 0) ?? 0
+        let attempt = UUID()
+        progressAttempts[snapshotID] = attempt
+        phaseByVideoID[video.id] = "Media"
+        publish(snapshot: DownloadTaskSnapshot(id: snapshotID, videoID: video.id, title: video.title,
+                                                state: .downloading(progress: nil, phase: "Media"), createdAt: .now))
+        try await PythonRunner.shared.run(argv: argv, progress: { [weak self] event in
+            guard event.status == "downloading" || event.status == "finished" else { return }
             Task { @MainActor [weak self] in
-                guard let self, self.tasks[snapshotID] != nil else { return }
-                if case .some(.downloading) = self.tasks[snapshotID]?.state {
-                    self.handleProgress(status: status, downloaded: downloaded, total: total, speed: 0, eta: 0,
-                                        phase: "stream", snapshotID: snapshotID, videoID: video.id, videoTitle: video.title)
-                }
+                guard let self, self.progressAttempts[snapshotID] == attempt,
+                      case .some(.downloading) = self.tasks[snapshotID]?.state else { return }
+                let phase = "Part \(event.track)"
+                let now = ContinuousClock.now
+                if event.status == "downloading", self.phaseByVideoID[video.id] == phase,
+                   let last = self.extractorProgressTimes[snapshotID], now - last < .milliseconds(200) { return }
+                self.extractorProgressTimes[snapshotID] = now
+                self.phaseByVideoID[video.id] = phase
+                self.publish(snapshot: DownloadTaskSnapshot(id: snapshotID, videoID: video.id, title: video.title,
+                    state: .downloading(progress: event.fraction.map { min(0.99, $0) }, phase: phase), createdAt: .now))
             }
         }, log: { [log] level, _ in
             log.debug("extractor diagnostic level=\(level, privacy: .public)")
         }, priority: priority == .userInitiated ? .high : .low)
         try Task.checkCancellation()
+        finishTransfer(video: video, snapshotID: snapshotID, phase: "Preparing media…")
         let files = try FileManager.default.contentsOfDirectory(at: input, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey])
         let candidates = files.filter { ["mp4", "m4a"].contains($0.pathExtension.lowercased()) }
         for candidate in candidates {
@@ -662,60 +693,30 @@ final class DownloadManager: TemporaryDownloading {
         throw TransferError.noMedia
     }
 
-    /// Renders a yt-dlp progress event into a snapshot and a log line. Takes Swift primitives —
-    /// PythonObject extraction happens upstream on Python's GIL thread, see the progress closure in
-    /// `runYoutubeDLDownload`.
-    private func handleProgress(
-        status: String,
-        downloaded: Int,
-        total: Int,
-        speed: Int,
-        eta: Int,
-        phase: String,
-        snapshotID: String,
-        videoID: String,
-        videoTitle: String
-    ) {
-        let progress = total > 0 ? max(0, min(1, Double(downloaded) / Double(total))) : 0
-
-        if status == "downloading" {
-            // Throttle: skip if this video's last publish was within the min-interval window. The
-            // next callback that arrives outside the window will pick up the latest progress
-            // value, so the UI stays accurate, just less twitchy.
-            let now = ContinuousClock.now
-            if let last = lastProgressPublishedAt[videoID], (now - last) < progressPublishMinInterval {
-                return
+    /// Each candidate gets a fresh meter so late callbacks from failed
+    /// candidates cannot overwrite an active retry or muxing state.
+    private func beginProgress(video: Video, snapshotID: String, phase: String,
+                               weights: [String: Double]) -> TransferProgressMeter {
+        let attempt = UUID()
+        progressAttempts[snapshotID] = attempt
+        phaseByVideoID[video.id] = phase
+        publish(snapshot: DownloadTaskSnapshot(id: snapshotID, videoID: video.id, title: video.title,
+                                                state: .downloading(progress: nil, phase: phase), createdAt: .now))
+        return TransferProgressMeter(weights: weights) { [weak self] fraction in
+            Task { @MainActor [weak self] in
+                guard let self, self.progressAttempts[snapshotID] == attempt,
+                      case .some(.downloading(let current, _)) = self.tasks[snapshotID]?.state else { return }
+                self.publish(snapshot: DownloadTaskSnapshot(id: snapshotID, videoID: video.id, title: video.title,
+                    state: .downloading(progress: max(current ?? 0, fraction), phase: phase), createdAt: .now))
             }
-            lastProgressPublishedAt[videoID] = now
-
-            log.debug("yt-dlp[\(videoID, privacy: .public)] \(phase, privacy: .public) progress: \(String(format: "%.1f", progress * 100), privacy: .public)% (\(downloaded, privacy: .public)/\(total, privacy: .public) B) speed=\(speed, privacy: .public) B/s eta=\(eta, privacy: .public)s")
-            // Avoid an Observable write when the phase didn't actually change. SwiftUI's
-            // `@Observable` macro fires on every assignment, even to the same value.
-            if phaseByVideoID[videoID] != phase {
-                phaseByVideoID[videoID] = phase
-            }
-            publish(snapshot: DownloadTaskSnapshot(
-                id: snapshotID,
-                videoID: videoID,
-                title: videoTitle,
-                state: .downloading(progress: progress),
-                createdAt: .now
-            ))
-        } else if status == "finished" {
-            log.info("yt-dlp[\(videoID, privacy: .public)] \(phase, privacy: .public) finished — moving to next phase")
-            // Clear known progress so the UI overlay flips from "Downloading 100%" to a spinner.
-            progressByVideoID.removeValue(forKey: videoID)
-            // Reset throttle so the next phase (audio after video, or mux) gets its first event
-            // through immediately rather than waiting out the window from the previous phase.
-            lastProgressPublishedAt.removeValue(forKey: videoID)
-            // Note: don't clear phase here — keep showing the last label until the next downloading
-            // event sets it.
-        } else if status == "error" {
-            log.error("yt-dlp[\(videoID, privacy: .public)] progress hook reports error")
-            lastProgressPublishedAt.removeValue(forKey: videoID)
-        } else {
-            log.debug("yt-dlp[\(videoID, privacy: .public)] progress hook status=\(status, privacy: .public)")
         }
+    }
+
+    private func finishTransfer(video: Video, snapshotID: String, phase: String) {
+        progressAttempts.removeValue(forKey: snapshotID)
+        phaseByVideoID[video.id] = phase
+        publish(snapshot: DownloadTaskSnapshot(id: snapshotID, videoID: video.id, title: video.title,
+                                                state: .processing(phase), createdAt: .now))
     }
 
     // MARK: - SwiftData
@@ -756,18 +757,13 @@ final class DownloadManager: TemporaryDownloading {
     // MARK: - Direct transfer
 
     private func downloadStream(from url: URL, userAgent: String?, to destination: URL,
-                                videoID: String, snapshotID: String, title: String, parallelism: Int? = nil) async throws {
+                                meter: TransferProgressMeter, track: String, parallelism: Int? = nil) async throws {
         try? FileManager.default.removeItem(at: destination)
         try await MediaFileTransfer.fetch(url: url, userAgent: userAgent, destination: destination,
-                                          parallelism: parallelism ?? preferences.concurrentFragments) { [weak self] written, expected in
-            Task { @MainActor in
-                guard let self, case .some(.downloading) = self.tasks[snapshotID]?.state else { return }
-                self.handleProgress(status: "downloading", downloaded: Int(clamping: written),
-                                    total: max(0, Int(clamping: expected)), speed: 0, eta: 0,
-                                    phase: self.phaseByVideoID[videoID] ?? "stream",
-                                    snapshotID: snapshotID, videoID: videoID, videoTitle: title)
-            }
+                                          parallelism: parallelism ?? preferences.concurrentFragments) { written, expected in
+            meter.report(track: track, fraction: TransferProgress.fraction(received: written, total: expected))
         }
+        meter.report(track: track, fraction: 1)
     }
 
     // MARK: - Muxing (direct ffmpeg call, no Python)
@@ -1024,8 +1020,10 @@ final class DownloadManager: TemporaryDownloading {
 
     private func publish(snapshot: DownloadTaskSnapshot) {
         tasks[snapshot.id] = snapshot
-        if case .downloading(let value) = snapshot.state {
+        if case .downloading(let value, _) = snapshot.state {
             progressByVideoID[snapshot.videoID] = value
+        } else if case .processing = snapshot.state {
+            progressByVideoID.removeValue(forKey: snapshot.videoID)
         } else if case .completed = snapshot.state {
             progressByVideoID.removeValue(forKey: snapshot.videoID)
         } else if case .failed = snapshot.state {

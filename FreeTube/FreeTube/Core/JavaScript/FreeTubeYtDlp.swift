@@ -106,10 +106,10 @@ private nonisolated func configure(_ opts: PythonObject) {
 /// cookies.txt file or pass a global Cookie request header.
 private nonisolated func installExtractorSession(ydl: PythonObject, urls: [String]) throws {
     let log = AppLog(subsystem: "com.leshko.freetube", category: "ExtractorSession")
-    let cookies = CookieStore.loadExtractorSession(for: urls)
+    let session = CookieStore.loadExtractorSession(for: urls)
+    let cookies = session.cookies
     guard !cookies.isEmpty else {
-        if urls.allSatisfy(ExtractorSessionCookie.isYouTubeSource),
-           KeychainHelper.data(for: CookieStore.keychainKey) != nil {
+        if session.account {
             log.notice("session=legacy_or_expired; sign out and sign back in to refresh scoped session")
         } else {
             log.info("session=guest")
@@ -138,5 +138,5 @@ private nonisolated func installExtractorSession(ydl: PythonObject, urls: [Strin
         let cookie = try cookieModule.Cookie.throwing.dynamicallyCall(withArguments: args)
         _ = try jar.set_cookie.throwing.dynamicallyCall(withArguments: [cookie])
     }
-    log.info("session=authenticated_cookie_jar count=\(cookies.count, privacy: .public)")
+    log.info("session=\(session.account ? "authenticated_cookie_jar" : "guest_cookie_jar", privacy: .public) count=\(cookies.count, privacy: .public)")
 }

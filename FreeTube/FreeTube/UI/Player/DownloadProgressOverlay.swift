@@ -6,6 +6,7 @@ import SwiftUI
 @available(iOS 17.0, *)
 struct DownloadProgressOverlay: View {
     let state: PlayerStateManager.LoadState
+    let officialURL: URL?
 
     var body: some View {
         switch state {
@@ -40,6 +41,12 @@ struct DownloadProgressOverlay: View {
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 24)
+                if error, let officialURL {
+                    Link("Open on YouTube", destination: officialURL)
+                        .font(.footnote.weight(.semibold))
+                        .buttonStyle(.bordered)
+                        .tint(.white)
+                }
                 if let progress {
                     ProgressView(value: progress)
                         .tint(.white)

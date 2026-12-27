@@ -74,6 +74,10 @@ struct FetchProbeView: View {
                 model.submit()
             }
             .buttonStyle(.borderedProminent)
+            if ExtractorSessionCookie.isYouTubeSource(url), let official = URL(string: url) {
+                Link("Open on YouTube", destination: official)
+                    .buttonStyle(.bordered)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

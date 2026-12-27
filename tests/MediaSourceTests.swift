@@ -96,6 +96,24 @@ struct MediaSourceTests {
                     "https://www.youtube.com:8443", "https://user@www.youtube.com"] {
             precondition(!ExtractorSessionCookie.isYouTubeSource(url))
         }
+        // Ordinary guest cookies can be reused, but account credentials and
+        // all other cookies must be excluded even when they have a valid domain.
+        func guestFixture(_ name: String, domain: String = ".youtube.com") -> HTTPCookie? {
+            HTTPCookie(properties: [
+                .name: name, .value: "not-a-secret", .domain: domain,
+                .path: "/", .secure: "TRUE"
+            ])
+        }
+        let allowed = ["PREF", "SOCS", "CONSENT", "VISITOR_INFO1_LIVE", "VISITOR_PRIVACY_METADATA", "YSC"]
+        for name in allowed {
+            precondition(guestFixture(name).flatMap { ExtractorSessionCookie(cookie: $0) }?.isGuestCookie == true)
+        }
+        for name in ["SID", "LOGIN_INFO", "SAPISID", "__Secure-3PAPISID", "__Secure-1PSIDTS", "unknown"] {
+            precondition(guestFixture(name).flatMap { ExtractorSessionCookie(cookie: $0) }?.isGuestCookie == false)
+        }
+        precondition(ExtractorSessionCookie.containsAccountCookies([guestFixture("LOGIN_INFO")].compactMap { $0 }))
+        precondition(!ExtractorSessionCookie.containsAccountCookies(allowed.compactMap { guestFixture($0) }))
+        precondition(guestFixture("PREF", domain: ".google.com").flatMap { ExtractorSessionCookie(cookie: $0) } == nil)
         print("Media source fixtures passed")
     }
 }

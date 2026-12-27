@@ -77,7 +77,7 @@ struct FullScreenPlayer: View {
                 ZStack {
                     Color.black
                     PlayerSurface(player: player.player)
-                    DownloadProgressOverlay(state: player.loadState)
+                    DownloadProgressOverlay(state: player.loadState, officialURL: officialPlaybackURL)
                 }
                 .frame(width: proxy.size.width, height: proxy.size.width * 9 / 16)
             // Pull-down-to-dismiss starting from the video surface.
@@ -652,6 +652,14 @@ struct FullScreenPlayer: View {
     private var isSignedIn: Bool {
         if case .loggedIn = AuthState.shared.status { return true }
         return false
+    }
+
+    /// Only real YouTube IDs can be opened at the first-party watch page.
+    private var officialPlaybackURL: URL? {
+        guard let video = player.currentVideo, video.id.count == 11,
+              video.id.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0)
+                  || (48...57).contains($0) || $0 == 95 || $0 == 45 }) else { return nil }
+        return watchURL(video)
     }
 
     private func watchURL(_ video: Video) -> URL? {

@@ -4,6 +4,9 @@ import SwiftUI
 struct SettingsScreen: View {
     @State private var model = SettingsViewModel()
     @State private var showingResetConfirmation = false
+    @State private var auth = AuthState.shared
+    @State private var showingGuestSession = false
+    @State private var hasGuestSession = false
 
     /// Drives the live cache-usage line under the download cache limit picker. The store is
     /// `@Observable`, so reading `entries` here re-renders the view when downloads land or
@@ -47,6 +50,27 @@ struct SettingsScreen: View {
                     Text("Playback")
                 } footer: {
                     Text("FreeTube always tries streaming first. If no playable stream opens, it can download a playable file and start playback. Turn off the fallback to stream only.")
+                }
+
+                if auth.status == .loggedOut {
+                    Section {
+                        LabeledContent("Guest session", value: hasGuestSession ? "Prepared" : "Not prepared")
+                        Button {
+                            showingGuestSession = true
+                        } label: {
+                            Label(hasGuestSession ? "Refresh guest session" : "Prepare guest session", systemImage: "person.crop.circle")
+                        }
+                        if hasGuestSession {
+                            Button("Clear guest session", role: .destructive) {
+                                CookieStore.shared.clearGuestSession()
+                                hasGuestSession = false
+                            }
+                        }
+                    } header: {
+                        Text("Guest session")
+                    } footer: {
+                        Text("Use YouTube without an account when the source allows it. Guest consent and visitor cookies are stored separately from account credentials, and can be cleared here. Some sources still require sign-in.")
+                    }
                 }
 
                 Section("Search") {
@@ -190,6 +214,15 @@ struct SettingsScreen: View {
                 }
             }
             .navigationTitle("Settings")
+            .onAppear { hasGuestSession = CookieStore.hasGuestSession() }
+            .onChange(of: auth.status) { _, _ in
+                hasGuestSession = CookieStore.hasGuestSession()
+            }
+            .sheet(isPresented: $showingGuestSession, onDismiss: {
+                hasGuestSession = CookieStore.hasGuestSession()
+            }) {
+                GuestSessionScreen()
+            }
             .confirmationDialog("Reset session?", isPresented: $showingResetConfirmation, titleVisibility: .visible) {
                 Button("Reset", role: .destructive) {
                     Task { await SessionManager.shared.handleExpiredSession() }

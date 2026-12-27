@@ -12,6 +12,25 @@ nonisolated struct ExtractorSessionCookie: Codable, Sendable {
 
     var isDomainCookie: Bool { domain.hasPrefix(".") }
 
+    /// Only normal anonymous preference, consent and visitor cookies. Account
+    /// credentials and unknown cookies never enter the guest session.
+    private static let guestCookieNames: Set<String> = [
+        "PREF", "CONSENT", "SOCS", "VISITOR_INFO1_LIVE",
+        "VISITOR_PRIVACY_METADATA", "YSC"
+    ]
+
+    var isGuestCookie: Bool { Self.guestCookieNames.contains(name) }
+
+    static func containsAccountCookies(_ cookies: [HTTPCookie]) -> Bool {
+        cookies.contains { cookie in
+            guard isYouTubeDomain(cookie.domain.lowercased()) else { return false }
+            let name = cookie.name
+            return ["LOGIN_INFO", "SID", "HSID", "SSID", "APISID", "SAPISID"].contains(name)
+                || name.hasPrefix("__Secure-1PSID") || name.hasPrefix("__Secure-3PSID")
+                || name == "__Secure-1PAPISID" || name == "__Secure-3PAPISID"
+        }
+    }
+
     init?(cookie: HTTPCookie, now: Date = Date()) {
         let domain = cookie.domain.lowercased()
         guard Self.isYouTubeDomain(domain),

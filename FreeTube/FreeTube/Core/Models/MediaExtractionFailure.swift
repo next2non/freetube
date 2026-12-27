@@ -13,7 +13,7 @@ nonisolated enum MediaExtractionFailure: String, LocalizedError, Sendable {
         case .network: return "The extractor could not connect to the media source."
         case .access: return "The source does not allow access to this media."
         case .authentication: return "The source requires a valid sign-in. Sign out and sign in again in FreeTube."
-        case .verification: return "YouTube requires verification before allowing this request. Complete verification on YouTube; FreeTube cannot complete it automatically."
+        case .verification: return "YouTube requires verification. If signed out, try Settings → Guest session. If YouTube requires sign-in, guest playback or download is unavailable for this request."
         case .forbidden: return "The media source rejected the request (HTTP 403)."
         case .rateLimited: return "The media source is limiting requests (HTTP 429). Wait before retrying."
         case .engine: return "The embedded Python extractor could not load a required component."

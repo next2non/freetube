@@ -49,6 +49,7 @@ def check(name, ok, detail=''):
     if not ok: check.failed = True
 check.failed = False
 
+plain = lambda r: {k: r.get('ok', {}).get(k) for k in ('url', 'kind')}
 (_, v), = run('versions', {})
 v = v['ok']; check('versions', v['yt_dlp'] == '2026.12.12' and v['ejs'] == '0.9.0' and v['python'].startswith('3.13'), v)
 
@@ -56,8 +57,8 @@ v = v['ok']; check('versions', v['yt_dlp'] == '2026.12.12' and v['ejs'] == '0.9.
     'probe', {'url': f'{base}/master.m3u8'}, 'stream', {'url': f'{base}/master.m3u8'},
     'stream', {'url': f'{base}/clip.mp4'}, 'probe', {'url': f'{base}/missing.mp4'})
 check('probe HLS', p['ok']['formats'][0]['protocol'] == 'm3u8_native' and p['ok']['formats'][0]['vcodec'], p['ok']['formats'][0]['format_id'])
-check('stream HLS returns the master playlist', s.get('ok') == {'url': f'{base}/master.m3u8', 'kind': 'hls'}, s)
-check('stream a plain mp4', s2.get('ok') == {'url': f'{base}/clip.mp4', 'kind': 'file'}, s2)
+check('stream HLS returns the master playlist', plain(s) == {'url': f'{base}/master.m3u8', 'kind': 'hls'}, s)
+check('stream a plain mp4', plain(s2) == {'url': f'{base}/clip.mp4', 'kind': 'file'}, s2)
 check('missing media is an error, not a crash', 'error' in bad, bad.get('error', {}).get('message', '')[:80])
 
 (n, d), (_, c), (_, again) = run(
@@ -96,6 +97,59 @@ _COMMANDS["solver"] = solver
 (_, j), = run('solver', {})
 j = j.get('ok', j)
 check('signature solver scripts load and run', j.get('available') is True and j.get('solved', {}).get('data') == {'abc123': '321cba'}, j)
+
+# Sessions: guests send their visitor cookies; accounts are only used when the guest attempt fails.
+seen = []
+class Gate(http.server.BaseHTTPRequestHandler):
+    """Needs a cookie for /private/, and answers ?range=a-b slowly, like YouTube's per-connection limit."""
+    blob = os.urandom(8 << 20)
+    def log_message(self, *a): pass
+    def do_HEAD(self): self.do_GET()
+    def do_GET(self):
+        seen.append((self.path, self.headers.get('Cookie')))
+        if self.path.startswith('/private/') and 'member=yes' not in (self.headers.get('Cookie') or ''):
+            self.send_error(403); return
+        body = b'0' * 5000
+        if 'range=' in self.path:
+            a, b = map(int, self.path.split('range=')[1].split('-')); body = self.blob[a:b + 1]
+        self.send_response(200); self.send_header('Content-Type', 'video/mp4')
+        self.send_header('Content-Length', str(len(body))); self.end_headers()
+        if self.command == 'GET':
+            for i in range(0, len(body), 1 << 17):
+                self.wfile.write(body[i:i + (1 << 17)])
+                if 'range=' in self.path: __import__('time').sleep(0.05)
+gate = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Gate)
+threading.Thread(target=gate.serve_forever, daemon=True).start()
+site = f'http://127.0.0.1:{gate.server_port}'
+jar = [{'name': 'member', 'value': 'yes', 'domain': '127.0.0.1', 'path': '/', 'expires': 4102444800},
+       {'name': 'other', 'value': 'secret', 'domain': '.youtube.com', 'path': '/'}]
+engine_file = tmp / 'mod/freetube_engine.py'
+engine_file.write_text(engine_file.read_text() + "\nimport http.cookiejar as _c; _orig=_c.Cookie.__init__\n"
+    "def _plain(self,*a,**k): _orig(self,*a,**k); self.secure = False  # the test server has no TLS\n_c.Cookie.__init__=_plain\n" + '''
+def pieces(args):
+    size, step = 8 << 20, 1 << 20
+    info = {"id": "x", "title": "x", "extractor": "t", "extractor_key": "T", "formats": [{
+        "format_id": "1", "ext": "mp4", "url": args["url"], "protocol": "http_dash_segments", "filesize": size, "vcodec": "avc1", "acodec": "none",
+        "fragments": [{"url": f"{args['url']}?range={a}-{a + step - 1}"} for a in range(0, size, step)]}]}
+    with yt_dlp.YoutubeDL(_options(0, outtmpl={"default": args["stem"]}, fixup="never", concurrent_fragment_downloads=args["n"])) as ydl:
+        t = time.monotonic(); ydl.process_ie_result(info, download=True)
+        return time.monotonic() - t
+_COMMANDS["pieces"] = pieces
+''')
+(_, guest), = run('stream', {'url': f'{site}/private/a.mp4'})
+check('no session: refused', 'error' in guest, guest.get('error', {}).get('message', '')[:60])
+seen.clear()
+(_, acc), = run('stream', {'url': f'{site}/private/a.mp4', 'cookies': jar, 'account': True})
+check('account is used after the guest attempt fails', 'ok' in acc and seen[0][1] is None and 'member=yes' in seen[-1][1], acc)
+check('cookies stay on their own site', not any('secret' in (c or '') for _, c in seen))
+seen.clear()
+run('stream', {'url': f'{site}/a.mp4', 'cookies': jar, 'account': True})
+check('account is not sent when it is not needed', all(c is None for _, c in seen), len(seen))
+(_, one), = run('pieces', {'url': f'{site}/p.mp4', 'stem': str(tmp / 'p1'), 'n': 1})
+(_, eight), = run('pieces', {'url': f'{site}/p.mp4', 'stem': str(tmp / 'p8'), 'n': 8})
+same = (tmp / 'p8').read_bytes() == Gate.blob
+check('8 pieces at once beat 1, and the file is intact', same and eight['ok'] < one['ok'] / 2.5, (round(one['ok'], 2), round(eight['ok'], 2), same))
+gate.shutdown()
 
 # Update handling: a good update is used; a broken one is dropped for the built-in copy.
 good = tmp / 'good.zip'

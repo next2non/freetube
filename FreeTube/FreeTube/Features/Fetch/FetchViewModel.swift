@@ -165,7 +165,7 @@ final class FetchViewModel {
     private func probe(url: String) {
         log.info("[FetchVM] probe() called for url=\(url, privacy: .public); cancelling prior task if any")
         // Cancel any in-flight probe — only the most recent submission matters. The
-        // engine queue itself can't be preempted (CLAUDE.md §15.1), so an old probe
+        // PythonRunner queue itself can't be preempted (CLAUDE.md §15.1), so an old probe
         // will still run on the Python thread to completion; we just discard its result.
         probeTask?.cancel()
         activeProbeURL = url
@@ -210,11 +210,25 @@ final class FetchViewModel {
         let progressive = usable.filter { $0.isProgressive }
         let audioOnly = usable.filter { $0.isAudioOnly }
 
-        let bestVideoOnly = videoOnly.max(by: Self.videoRank)
-        let bestProgressive = progressive.max(by: Self.videoRank)
-        let bestAudioOnly = audioOnly.max { ($0.abr ?? 0) < ($1.abr ?? 0) }
+        let ceiling = preferences.preferredQuality.heightCap ?? 1080
+        let desired = ceiling > 0 ? ceiling : 1080
+        func capped(_ formats: [RemoteFormat]) -> [RemoteFormat] {
+            let within = formats.filter { ($0.height ?? 0) <= desired }
+            return within.isEmpty ? formats : within
+        }
+        let bestVideoOnly = capped(videoOnly).max(by: Self.videoRank)
+        let bestProgressive = capped(progressive).max(by: Self.videoRank)
+        let bestAudioOnly = audioOnly.max {
+            let lhsAAC = $0.acodec?.lowercased().hasPrefix("mp4a") == true || $0.acodec?.lowercased().hasPrefix("aac") == true
+            let rhsAAC = $1.acodec?.lowercased().hasPrefix("mp4a") == true || $1.acodec?.lowercased().hasPrefix("aac") == true
+            return lhsAAC == rhsAAC ? ($0.abr ?? 0) < ($1.abr ?? 0) : !lhsAAC
+        }
 
-        if let v = bestVideoOnly {
+        if let p = bestProgressive, Self.codecTier(p.vcodec) >= 2,
+           (p.height ?? 0) >= min(desired, bestVideoOnly?.height ?? desired) {
+            selectedVideoFormat = p
+            selectedAudioFormat = nil
+        } else if let v = bestVideoOnly, bestAudioOnly != nil {
             selectedVideoFormat = v
             selectedAudioFormat = bestAudioOnly
         } else if let p = bestProgressive {
@@ -284,6 +298,7 @@ final class FetchViewModel {
     /// as `PythonError.exception(_:)`; the embedded Python traceback is too verbose for the
     /// UI, so we strip to the last line.
     private static func userFacingMessage(for error: Error) -> String {
+        if let description = (error as? LocalizedError)?.errorDescription { return description }
         let raw = String(describing: error)
         // Common pattern: "PythonError.exception(<text>)" with text containing "ERROR: ..."
         if let range = raw.range(of: "ERROR:") {
@@ -292,7 +307,14 @@ final class FetchViewModel {
                 .split(separator: "\n").first.map(String.init)?
                 .replacingOccurrences(of: "ERROR: ", with: "") ?? tail
         }
-        return raw
-            .split(separator: "\n").last.map(String.init) ?? "Couldn't read that URL."
+        let lines = raw.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        // A traceback includes source lines (e.g. "raise ImportError("), which
+        // are not useful diagnostics. Prefer the actual Python exception.
+        if let exception = lines.last(where: {
+            $0.hasPrefix("ImportError:") || $0.hasPrefix("ModuleNotFoundError:") ||
+            $0.hasPrefix("RuntimeError:") || $0.hasPrefix("ValueError:")
+        }) { return exception }
+        return lines.last(where: { !$0.hasPrefix("raise ") && !$0.isEmpty })
+            ?? "Couldn't read that URL."
     }
 }

@@ -7730,41 +7730,6 @@
         }
       }
     },
-    "Currently using %@. When the cache exceeds the limit, the oldest downloads are removed to fit.\n\nParallel fragments controls how many HLS/DASH chunks yt-dlp fetches at once inside a single download — higher values are faster on good connections; values above 8 can trigger YouTube rate-limiting." : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "de" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Aktuelle Nutzung: %@. Wenn der Cache das Limit überschreitet, werden die ältesten Downloads entfernt.\n\n„Parallele Fragmente“ legt fest, wie viele HLS/DASH-Stücke yt-dlp in einem Download gleichzeitig abruft — höhere Werte sind bei guter Verbindung schneller; Werte über 8 können YouTube-Drosselung auslösen."
-          }
-        },
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Currently using %@. When the cache exceeds the limit, the oldest downloads are removed to fit.\n\nParallel fragments controls how many HLS/DASH chunks yt-dlp fetches at once inside a single download — higher values are faster on good connections; values above 8 can trigger YouTube rate-limiting."
-          }
-        },
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Usando %@ actualmente. Cuando la caché supera el límite, se eliminan las descargas más antiguas para liberar espacio.\n\nLos fragmentos paralelos controlan cuántos trozos HLS/DASH descarga yt-dlp al mismo tiempo dentro de una sola descarga — valores más altos son más rápidos con buenas conexiones; los valores superiores a 8 pueden provocar limitaciones de YouTube."
-          }
-        },
-        "fr" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Utilisation actuelle : %@. Lorsque le cache dépasse la limite, les téléchargements les plus anciens sont supprimés.\n\nFragments parallèles contrôle le nombre de morceaux HLS/DASH que yt-dlp récupère à la fois dans un même téléchargement — des valeurs élevées sont plus rapides sur de bonnes connexions ; au-delà de 8, YouTube peut limiter le débit."
-          }
-        },
-        "ru" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Используется %@. Когда кэш превышает лимит, старые загрузки удаляются для освобождения места.\n\nПараллельные фрагменты определяют, сколько HLS/DASH-сегментов yt-dlp загружает одновременно внутри одной загрузки — большие значения работают быстрее на хорошем соединении; значения выше 8 могут привести к ограничениям со стороны YouTube."
-          }
-        }
-      }
-    },
     "yt-dlp finds and downloads videos. A copy is built into FreeTube. If videos stop playing, tap Update now to get the latest official release, then restart the app." : {
       "localizations" : {
         "de" : {
@@ -7965,6 +7930,210 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Скачивание…"
+          }
+        }
+      }
+    },
+    "Close player" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Player schließen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Close player"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cerrar reproductor"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fermer le lecteur"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Закрыть плеер"
+          }
+        }
+      }
+    },
+    "Guest session" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gastsitzung"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Guest session"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sesión de invitado"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Session invité"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Гостевой сеанс"
+          }
+        }
+      }
+    },
+    "Prepare guest session" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gastsitzung vorbereiten"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Prepare guest session"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preparar sesión de invitado"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Préparer la session invité"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Подготовить гостевой сеанс"
+          }
+        }
+      }
+    },
+    "Refresh guest session" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gastsitzung erneuern"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Refresh guest session"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Actualizar sesión de invitado"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Actualiser la session invité"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Обновить гостевой сеанс"
+          }
+        }
+      }
+    },
+    "Clear guest session" : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Gastsitzung löschen"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clear guest session"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Borrar sesión de invitado"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Effacer la session invité"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Очистить гостевой сеанс"
+          }
+        }
+      }
+    },
+    "Optional. Only needed if YouTube asks for consent or a check while you're signed out." : {
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Optional. Nur nötig, wenn YouTube ohne Anmeldung eine Zustimmung oder Prüfung verlangt."
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Optional. Only needed if YouTube asks for consent or a check while you're signed out."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Opcional. Solo hace falta si YouTube pide consentimiento o una comprobación sin haber iniciado sesión."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Facultatif. Utile seulement si YouTube demande un consentement ou une vérification quand vous êtes déconnecté."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Необязательно. Нужно, только если YouTube просит согласие или проверку без входа в аккаунт."
           }
         }
       }

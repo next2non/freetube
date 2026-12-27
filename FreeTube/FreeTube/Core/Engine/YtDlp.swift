@@ -24,6 +24,7 @@ nonisolated enum YtDlp {
     nonisolated struct Stream: Decodable, Sendable {
         let url: String
         let kind: String
+        let userAgent: String?
     }
 
     nonisolated struct DownloadedFile: Decodable, Sendable {
@@ -96,6 +97,37 @@ nonisolated enum YtDlp {
         _ command: String, _ arguments: [String: Any], priority: Priority,
         onProgress: (@Sendable (Event) -> Void)? = nil
     ) async throws -> Result {
+        do {
+            return try await run(command, arguments.merging(session(for: arguments["url"])) { old, _ in old },
+                                 priority: priority, onProgress: onProgress)
+        } catch let error as YtDlpEngine.EngineError {
+            // Say what went wrong in plain words when we recognize it.
+            let known = MediaExtractionFailure.classify(error.message)
+            if known == .extraction { throw error }
+            throw known
+        }
+    }
+
+    /// The user's YouTube session, if there is one: their account, or a guest session's consent and
+    /// visitor cookies. It goes only to YouTube addresses and stays in memory.
+    private static func session(for url: Any?) -> [String: Any] {
+        guard let url = url as? String else { return [:] }
+        let session = CookieStore.loadExtractorSession(for: [url])
+        guard !session.cookies.isEmpty else { return [:] }
+        let cookies: [[String: Any]] = session.cookies.map { cookie in
+            var item: [String: Any] = [
+                "name": cookie.name, "value": cookie.value, "domain": cookie.domain, "path": cookie.path,
+            ]
+            if let expires = cookie.expires { item["expires"] = Int(expires.timeIntervalSince1970) }
+            return item
+        }
+        return ["cookies": cookies, "account": session.account]
+    }
+
+    private static func run<Result: Decodable & Sendable>(
+        _ command: String, _ arguments: [String: Any], priority: Priority,
+        onProgress: (@Sendable (Event) -> Void)?
+    ) async throws -> Result {
         try await YtDlpEngine.shared.call(command, arguments, priority: priority) { event in
             guard event.type == "log" else {
                 onProgress?(event)
@@ -123,6 +155,7 @@ nonisolated enum YtDlp {
             let bundle = Bundle.main.bundleURL
             let caches = URL.cachesDirectory
             setenv("FREETUBE_YTDLP_UPDATE", updateURL.path, 1)
+            setenv("SSL_CERT_FILE", bundle.appending(path: "python-packages/certifi/cacert.pem").path, 1)
             setenv("FREETUBE_CACHE", caches.appending(path: "yt-dlp").path, 1)
             return YtDlpEngine.Configuration(
                 pythonHome: bundle.appending(path: "python").path,

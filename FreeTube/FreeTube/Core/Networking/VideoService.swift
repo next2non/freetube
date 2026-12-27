@@ -2,23 +2,6 @@ import Foundation
 import OSLog
 import YouTubeKit
 
-struct VideoInfo: Sendable {
-    let video: Video
-    let descriptionText: String?
-    let likeCount: Int?
-    let isLikedByUser: Bool
-    let isDislikedByUser: Bool
-    let recommended: [Video]
-    /// The HLS playlist URL (if available). Per `VideoInfosResponse` docs, this URL is consumable by
-    /// `AVPlayer` directly. Prefer it over per-format URLs unless a specific quality is required.
-    let streamingURL: URL?
-    /// Formats already provided by `VideoInfosResponse` — combined audio+video streams (in `defaultFormats`)
-    /// plus adaptive audio-only/video-only streams (in `downloadFormats`). These come from the iOS-client
-    /// player endpoint and have direct URLs (no signature cipher), so they work without the player-JS scrape
-    /// that `VideoInfosWithDownloadFormatsResponse` requires.
-    let formats: [VideoFormat]
-}
-
 struct VideoInfoWithFormats: Sendable {
     let info: VideoInfo
     let formats: [VideoFormat]
@@ -53,11 +36,11 @@ final class VideoService: VideoServicing {
                 youtubeModel: client.model,
                 data: [.query: id]
             )
-            let info = Self.videoInfo(from: response, id: id, recommended: [])
+            let info = Self.videoInfo(from: response, id: id, recommended: [], userAgent: Self.userAgent(client.model.getHeaders(forType: .videoInfos)))
             log.info("fetchInfo[IOS] ok id=\(id, privacy: .public) hls=\(info.streamingURL != nil, privacy: .public) formats=\(info.formats.count, privacy: .public)")
             return info
         } catch {
-            log.error("fetchInfo[IOS] FAILED id=\(id, privacy: .public): \(String(describing: error), privacy: .public)")
+            log.error("fetchInfo[IOS] FAILED id=\(id, privacy: .public): \(String(describing: error), privacy: .private)")
             await Self.clearSessionIfLoginRequired(error)
             throw YouTubeServiceError.network(error)
         }
@@ -71,11 +54,11 @@ final class VideoService: VideoServicing {
                 youtubeModel: client.tvHtmlModel,
                 data: [.query: id]
             )
-            let info = Self.videoInfo(from: response, id: id, recommended: [])
+            let info = Self.videoInfo(from: response, id: id, recommended: [], userAgent: Self.userAgent(client.tvHtmlModel.getHeaders(forType: .videoInfos)))
             log.info("fetchInfo[TVHTML5] ok id=\(id, privacy: .public) hls=\(info.streamingURL != nil, privacy: .public) formats=\(info.formats.count, privacy: .public)")
             return info
         } catch {
-            log.error("fetchInfo[TVHTML5] FAILED id=\(id, privacy: .public): \(String(describing: error), privacy: .public)")
+            log.error("fetchInfo[TVHTML5] FAILED id=\(id, privacy: .public): \(String(describing: error), privacy: .private)")
             throw YouTubeServiceError.network(error)
         }
     }
@@ -87,11 +70,12 @@ final class VideoService: VideoServicing {
                 youtubeModel: client.model,
                 data: [.query: id]
             )
-            let info = Self.videoInfo(from: response.videoInfos, id: id, recommended: [])
-            let formats = (response.defaultFormats + response.downloadFormats).map(Mappers.format(from:))
+            let agent = Self.userAgent(client.model.getHeaders(forType: .videoInfosWithDownloadFormats))
+            let info = Self.videoInfo(from: response.videoInfos, id: id, recommended: [], userAgent: agent)
+            let formats = Self.mapFormats(combined: response.defaultFormats, adaptive: response.downloadFormats, userAgent: agent)
             return VideoInfoWithFormats(info: info, formats: formats)
         } catch {
-            log.error("VideoInfosWithDownloadFormatsResponse failed: \(String(describing: error), privacy: .public)")
+            log.error("VideoInfosWithDownloadFormatsResponse failed: \(String(describing: error), privacy: .private)")
             await Self.clearSessionIfLoginRequired(error)
             throw YouTubeServiceError.streamExtractionFailed
         }
@@ -128,6 +112,7 @@ final class VideoService: VideoServicing {
                 isDislikedByUser: response.authenticatedInfos?.likeStatus == .disliked,
                 recommended: recommended,
                 streamingURL: nil,
+                mediaUserAgent: nil,
                 formats: []
             )
         } catch {
@@ -137,19 +122,29 @@ final class VideoService: VideoServicing {
 
     // MARK: - Cookie hygiene
 
-    /// If the failure looks like YouTube rejecting a stale auth blob, wipe the cookies in Keychain
-    /// + `YouTubeModel`. The next user attempt will run anonymously and should succeed. We catch
-    /// `LOGIN_REQUIRED` and `UNPLAYABLE` strings emitted by `VideoInfosResponse.decodeJSON`'s guards.
+    /// Unavailable or login-required media does not establish that the account's current
+    /// session is invalid. Only explicit session-expiry/credential errors invalidate it.
     private static func clearSessionIfLoginRequired(_ error: Error) async {
         let description = String(describing: error)
-        let signals = ["LOGIN_REQUIRED", "Login is required", "UNPLAYABLE"]
+        let signals = ["Cookie expired", "Invalid authentication credentials"]
         guard signals.contains(where: { description.localizedCaseInsensitiveContains($0) }) else { return }
         await SessionManager.shared.handleExpiredSession()
     }
 
     // MARK: - Mapping helpers
 
-    private static func videoInfo(from response: VideoInfosResponse, id: String, recommended: [Video]) -> VideoInfo {
+    private static func userAgent(_ headers: HeadersList) -> String? {
+        headers.headers.first { $0.name.caseInsensitiveCompare("User-Agent") == .orderedSame }?.content
+    }
+
+    /// YouTubeKit decodes both formats and adaptiveFormats into the same VideoDownloadFormat
+    /// type. Their origin, not their Swift type, determines whether audio is included.
+    private static func mapFormats(combined: [any DownloadFormat], adaptive: [any DownloadFormat], userAgent: String?) -> [VideoFormat] {
+        combined.map { Mappers.format(from: $0, combined: true, userAgent: userAgent) } +
+            adaptive.map { Mappers.format(from: $0, combined: false, userAgent: userAgent) }
+    }
+
+    private static func videoInfo(from response: VideoInfosResponse, id: String, recommended: [Video], userAgent: String?) -> VideoInfo {
         let video = Video(
             id: response.videoId ?? id,
             title: response.title ?? "",
@@ -164,7 +159,7 @@ final class VideoService: VideoServicing {
             isLive: response.isLive ?? false,
             isShort: false
         )
-        let formats = (response.defaultFormats + response.downloadFormats).map(Mappers.format(from:))
+        let formats = mapFormats(combined: response.defaultFormats, adaptive: response.downloadFormats, userAgent: userAgent)
         return VideoInfo(
             video: video,
             descriptionText: response.videoDescription,
@@ -173,6 +168,7 @@ final class VideoService: VideoServicing {
             isDislikedByUser: false,
             recommended: recommended,
             streamingURL: response.streamingURL,
+            mediaUserAgent: userAgent,
             formats: formats
         )
     }

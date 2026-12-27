@@ -4,6 +4,9 @@ import SwiftUI
 struct SettingsScreen: View {
     @State private var model = SettingsViewModel()
     @State private var showingResetConfirmation = false
+    @State private var auth = AuthState.shared
+    @State private var showingGuestSession = false
+    @State private var hasGuestSession = false
 
     /// Drives the live cache-usage line under the download cache limit picker. The store is
     /// `@Observable`, so reading `entries` here re-renders the view when downloads land or
@@ -49,6 +52,27 @@ struct SettingsScreen: View {
                     Text("Videos stream without being saved. To keep one on your device, choose Download in its ••• menu. The quality applies to both.")
                 }
 
+                if auth.status == .loggedOut {
+                    Section {
+                        LabeledContent("Guest session", value: hasGuestSession ? "Prepared" : "Not prepared")
+                        Button {
+                            showingGuestSession = true
+                        } label: {
+                            Label(hasGuestSession ? "Refresh guest session" : "Prepare guest session", systemImage: "person.crop.circle")
+                        }
+                        if hasGuestSession {
+                            Button("Clear guest session", role: .destructive) {
+                                CookieStore.shared.clearGuestSession()
+                                hasGuestSession = false
+                            }
+                        }
+                    } header: {
+                        Text("Guest session")
+                    } footer: {
+                        Text("Optional. Only needed if YouTube asks for consent or a check while you're signed out.")
+                    }
+                }
+
                 Section("Search") {
                     Toggle("Restricted search mode", isOn: Bindable(model).restrictedSearchMode)
                 }
@@ -68,7 +92,7 @@ struct SettingsScreen: View {
                 } header: {
                     Text("Downloads")
                 } footer: {
-                    Text("Currently using \(formattedCacheUsage). When the cache exceeds the limit, the oldest downloads are removed to fit.\n\nParallel fragments controls how many HLS/DASH chunks yt-dlp fetches at once inside a single download — higher values are faster on good connections; values above 8 can trigger YouTube rate-limiting.")
+                    Text("Currently using \(formattedCacheUsage). When the cache exceeds the limit, the oldest downloads are removed to fit.\n\nParallel fragments is how many pieces of a download are fetched at once. More is faster on a good connection; above 8, YouTube may slow you down.")
                 }
 
                 Section {
@@ -182,6 +206,15 @@ struct SettingsScreen: View {
             }
             .navigationTitle("Settings")
             .task { await YtDlpUpdater.shared.refreshVersion() }
+            .onAppear { hasGuestSession = CookieStore.hasGuestSession() }
+            .onChange(of: auth.status) { _, _ in
+                hasGuestSession = CookieStore.hasGuestSession()
+            }
+            .sheet(isPresented: $showingGuestSession, onDismiss: {
+                hasGuestSession = CookieStore.hasGuestSession()
+            }) {
+                GuestSessionScreen()
+            }
             .confirmationDialog("Reset session?", isPresented: $showingResetConfirmation, titleVisibility: .visible) {
                 Button("Reset", role: .destructive) {
                     Task { await SessionManager.shared.handleExpiredSession() }

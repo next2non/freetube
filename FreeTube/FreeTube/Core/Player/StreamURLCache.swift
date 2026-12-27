@@ -13,6 +13,7 @@ actor StreamURLCache {
 
     private struct Entry {
         let url: URL
+        let userAgent: String?
         let expiresAt: Date
     }
 
@@ -24,19 +25,19 @@ actor StreamURLCache {
         self.ttl = ttl
     }
 
-    func get(videoID: String, formatID: String) -> URL? {
+    func get(videoID: String, formatID: String) -> (url: URL, userAgent: String?)? {
         let key = Key(videoID: videoID, formatID: formatID)
         guard let entry = entries[key] else { return nil }
         if entry.expiresAt < .now {
             entries[key] = nil
             return nil
         }
-        return entry.url
+        return (entry.url, entry.userAgent)
     }
 
-    func set(videoID: String, formatID: String, url: URL) {
+    func set(videoID: String, formatID: String, url: URL, userAgent: String?) {
         let key = Key(videoID: videoID, formatID: formatID)
-        entries[key] = Entry(url: url, expiresAt: .now.addingTimeInterval(ttl))
+        entries[key] = Entry(url: url, userAgent: userAgent, expiresAt: .now.addingTimeInterval(ttl))
         log.debug("Cached stream URL for \(videoID, privacy: .public)/\(formatID, privacy: .public)")
     }
 

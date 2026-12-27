@@ -121,7 +121,11 @@ open FreeTube/FreeTube.xcodeproj
 
 Set your signing team on the FreeTube target, then ⌘R.
 
-**No Mac?** On GitHub, open Actions → "Build FreeTube IPA" → Run workflow, then download `FreeTube-IPA` from the finished run. The IPA is unsigned: AltStore, SideStore or Sideloadly sign it with your Apple ID.
+**No Mac?** On GitHub, open Actions → "Build Claude FreeTube IPA" and download the IPA from the finished run. It is unsigned: AltStore, SideStore or Sideloadly sign it with your Apple ID.
+
+### Releases
+
+Each test version has a number: branch `claude-freetube-N`, home screen name "Claude FreeTube N", and the same number in `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION`. The bundle ID stays `com.leshko.freetube.claude`, so a new version replaces the last one and keeps its data, next to any other FreeTube build on the phone.
 
 ---
 
@@ -175,6 +179,8 @@ Playing never saves anything. `PlaybackResolver` picks the first of these that w
 2. **`VisionStreamService`**: one request to YouTube as the visionOS client, which needs no token and no JavaScript. Usually returns an HLS playlist.
 3. **yt-dlp** (`YtDlp.stream`): slower to start, but follows YouTube's changes.
 4. **YouTubeKit**: iOS client, then TV client.
+
+Streaming and downloads work signed in or as a guest. Requests go out without the account first; yt-dlp uses the account only when that fails.
 
 If a stream is refused or breaks off, `PlayerStateManager.recover` carries on from the same position with the next provider. If none works, the player says so and points to Download. Stream addresses are cached in memory for 30 minutes, and "Prefetch next video" looks up the next address without downloading the video.
 

@@ -1,9 +1,9 @@
-name: Build FreeTube IPA
+name: Build Claude FreeTube IPA
 
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: ['claude-freetube-*']
 
 permissions:
   contents: read
@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -50,7 +50,7 @@ jobs:
           app=build/Build/Products/Release-iphoneos/FreeTube.app
           for item in FreeTube Frameworks/Python.framework/Python python/lib/python3.13/json/__init__.py \
                       python-packages/freetube_engine.py python-packages/yt_dlp/version.py \
-                      python-packages/certifi/cacert.pem Frameworks/LNPopupUI.framework; do
+                      python-packages/certifi/cacert.pem; do
             test -e "$app/$item" || { echo "::error::Missing $item"; exit 1; }
           done
           test "$(find "$app/python" -name '*.so' | wc -l)" -eq 0
@@ -60,14 +60,17 @@ jobs:
       - name: Package
         run: |
           mkdir Payload && cp -R build/Build/Products/Release-iphoneos/FreeTube.app Payload/
-          ditto -c -k --keepParent Payload FreeTube.ipa
+          name=$(/usr/libexec/PlistBuddy -c 'Print CFBundleDisplayName' Payload/FreeTube.app/Info.plist | tr ' ' '-')
+          ditto -c -k --keepParent Payload "$name.ipa"
+          echo "IPA_NAME=$name" >> "$GITHUB_ENV"
           ditto -c -k --keepParent build/Build/Products/Release-iphonesimulator/FreeTube.app FreeTube-simulator.zip
-          ls -lh FreeTube.ipa
+          ls -lh ./*.ipa
 
       - uses: actions/upload-artifact@v4
         with:
-          name: FreeTube-IPA
-          path: FreeTube.ipa
+          name: ${{ env.IPA_NAME }}
+          path: ${{ env.IPA_NAME }}.ipa
+          if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
         with:
@@ -101,11 +104,11 @@ jobs:
           phone=$(xcrun simctl create FreeTubeTest "$type" "$runtime")
           xcrun simctl bootstatus "$phone" -b
           xcrun simctl install "$phone" FreeTube.app
-          xcrun simctl launch --console-pty "$phone" com.leshko.freetube -engineSelfTest > console.log 2>&1 &
+          xcrun simctl launch --console-pty "$phone" com.leshko.freetube.claude -engineSelfTest > console.log 2>&1 &
           for _ in $(seq 60); do grep -q SELFTEST console.log && break; sleep 2; done
           sleep 5
           xcrun simctl io "$phone" screenshot launch.png
-          xcrun simctl spawn "$phone" launchctl list | grep com.leshko.freetube || { echo "::error::The app is no longer running"; exit 1; }
+          xcrun simctl spawn "$phone" launchctl list | grep com.leshko.freetube.claude || { echo "::error::The app is no longer running"; exit 1; }
           grep SELFTEST console.log
           grep -q "SELFTEST python=3.13.* yt-dlp=2026.* js=2,4,6 ffmpeg=0" console.log
 

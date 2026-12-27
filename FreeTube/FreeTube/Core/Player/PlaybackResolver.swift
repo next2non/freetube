@@ -5,6 +5,7 @@ import OSLog
 /// Decides what the player opens for a video: the downloaded file if there is one, otherwise a stream.
 /// It never starts a download.
 @available(iOS 17.0, *)
+@MainActor
 final class PlaybackResolver: PlaybackResolving {
     private let log = AppLog(subsystem: "com.leshko.freetube", category: "PlaybackResolver")
 
@@ -27,50 +28,56 @@ final class PlaybackResolver: PlaybackResolving {
     ) async throws -> PlaybackSource {
         let maxHeight = quality.heightCap ?? 1080
         var lastError: Error = YouTubeServiceError.streamExtractionFailed
+        var explanation: Error?
         for provider in StreamProvider.allCases where provider.rawValue > (after?.rawValue ?? -1) {
             let cacheID = "\(provider)-\(quality.rawValue)"
-            if let url = await StreamURLCache.shared.get(videoID: videoID, formatID: cacheID) {
-                return .stream(url, from: provider)
+            if let known = await StreamURLCache.shared.get(videoID: videoID, formatID: cacheID) {
+                return .stream(known.url, userAgent: known.userAgent, from: provider)
             }
             do {
                 let url: URL
+                let userAgent: String?
                 switch provider {
                 case .vision:
                     url = try await VisionStreamService().streamURL(videoID: videoID, maxHeight: maxHeight)
+                    userAgent = VisionStreamService.userAgent
                 case .ytDlp:
                     let found = try await YtDlp.stream(
                         url: "https://www.youtube.com/watch?v=\(videoID)", maxHeight: maxHeight, priority: priority
                     )
                     guard let parsed = URL(string: found.url) else { throw YouTubeServiceError.streamExtractionFailed }
                     url = parsed
+                    userAgent = found.userAgent
                 case .youTubeKit:
-                    url = try await youTubeKitStream(videoID: videoID, maxHeight: maxHeight)
+                    (url, userAgent) = try await youTubeKitStream(videoID: videoID, maxHeight: maxHeight)
                 }
                 log.info("\(videoID, privacy: .public): stream from \(String(describing: provider), privacy: .public)")
-                await StreamURLCache.shared.set(videoID: videoID, formatID: cacheID, url: url)
-                return .stream(url, from: provider)
+                await StreamURLCache.shared.set(videoID: videoID, formatID: cacheID, url: url, userAgent: userAgent)
+                return .stream(url, userAgent: userAgent, from: provider)
             } catch {
                 if Task.isCancelled { throw CancellationError() }
                 log.notice("\(videoID, privacy: .public): \(String(describing: provider), privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
                 lastError = error
+                // yt-dlp gives the most useful reason (sign-in needed, private video, no connection).
+                if provider == .ytDlp { explanation = error }
             }
         }
-        throw lastError
+        throw explanation ?? lastError
     }
 
     /// HLS first (it adapts to the connection), then a single file with sound and picture.
-    private func youTubeKitStream(videoID: String, maxHeight: Int) async throws -> URL {
+    private func youTubeKitStream(videoID: String, maxHeight: Int) async throws -> (URL, String?) {
         let service = VideoService()
         for useTV in [false, true] {
             let answer = useTV
                 ? try? await service.fetchInfoViaTVHTML5(id: videoID)
                 : try? await service.fetchInfo(id: videoID)
             guard let info = answer else { continue }
-            if let hls = info.streamingURL { return hls }
+            if let hls = info.streamingURL { return (hls, info.mediaUserAgent) }
             let best = info.formats
                 .filter { $0.containsBothTracks && $0.url != nil && ($0.height ?? .max) <= maxHeight }
                 .max { ($0.height ?? 0) < ($1.height ?? 0) }
-            if let url = best?.url { return url }
+            if let best, let url = best.url { return (url, best.userAgent) }
         }
         throw YouTubeServiceError.streamExtractionFailed
     }

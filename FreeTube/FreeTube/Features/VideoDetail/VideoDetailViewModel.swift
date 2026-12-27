@@ -52,6 +52,7 @@ final class VideoDetailViewModel {
                 isDislikedByUser: false,
                 recommended: info.recommended,
                 streamingURL: info.streamingURL,
+                mediaUserAgent: info.mediaUserAgent,
                 formats: info.formats
             )
             self.info = info
@@ -76,6 +77,7 @@ final class VideoDetailViewModel {
                 isDislikedByUser: !info.isDislikedByUser,
                 recommended: info.recommended,
                 streamingURL: info.streamingURL,
+                mediaUserAgent: info.mediaUserAgent,
                 formats: info.formats
             )
             self.info = info

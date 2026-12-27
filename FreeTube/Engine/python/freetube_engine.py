@@ -11,10 +11,12 @@ program only: a virtual ``deno`` backed by JavaScriptCore, which yt-dlp needs to
 signature challenges. Every other program (ffmpeg included) is "not installed"; Swift does the muxing.
 """
 import errno
+import http.cookiejar
 import json
 import os
 import subprocess
 import sys
+import time
 
 import _freetube
 
@@ -153,6 +155,40 @@ def _options(job, **extra):
     }
 
 
+def _sessions(args):
+    """Cookie sets to try, in order. Guests have at most one (consent and visitor cookies). With an
+    account, go without it first: that keeps the account out of requests that don't need it."""
+    cookies = args.get('cookies') or []
+    return [[], cookies] if cookies and args.get('account') else [cookies]
+
+
+def _open(options, cookies):
+    """A YoutubeDL that holds the session in memory only, each cookie limited to its own site."""
+    ydl = yt_dlp.YoutubeDL(options)
+    ydl.cookiejar.set_policy(http.cookiejar.DefaultCookiePolicy(
+        strict_ns_domain=http.cookiejar.DefaultCookiePolicy.DomainStrictNonDomain))
+    for c in cookies:
+        shared = c['domain'].startswith('.')
+        ydl.cookiejar.set_cookie(http.cookiejar.Cookie(
+            0, c['name'], c['value'], None, False, c['domain'], shared, shared, c.get('path') or '/', True,
+            True, c.get('expires'), c.get('expires') is None, None, None, {}))
+    return ydl
+
+
+def _each_session(args, options, work):
+    """Run `work(ydl)` with each session until one succeeds."""
+    sessions = _sessions(args)
+    for i, cookies in enumerate(sessions):
+        try:
+            with _open(options, cookies) as ydl:
+                return work(ydl)
+        except yt_dlp.utils.DownloadCancelled:
+            raise
+        except yt_dlp.utils.YoutubeDLError:
+            if i == len(sessions) - 1:
+                raise
+
+
 def _codec(value):
     return None if value in (None, '', 'none') else value
 
@@ -201,8 +237,8 @@ def versions(_args):
 
 def probe(args):
     """Describe the media behind any address yt-dlp supports."""
-    with yt_dlp.YoutubeDL(_options(args.get('job', 0))) as ydl:
-        info = _single(ydl.extract_info(args['url'], download=False))
+    info = _each_session(args, _options(args.get('job', 0)),
+                         lambda ydl: _single(ydl.extract_info(args['url'], download=False)))
     keys = ('id', 'title', 'uploader', 'channel', 'webpage_url', 'thumbnail', 'duration',
             'description', 'extractor_key', 'extractor')
     out = {k: info.get(k) for k in keys}
@@ -216,43 +252,40 @@ def _pick_stream(info, max_height):
     """Something AVPlayer can open directly: an HLS master playlist, else one file with sound+video."""
     formats = [f for f in info.get('formats') or [] if not f.get('has_drm')]
     hls = [f for f in formats if str(f.get('protocol', '')).startswith('m3u8')]
+
+    def found(f, url, kind):
+        return {'url': url, 'kind': kind, 'user_agent': (f.get('http_headers') or {}).get('User-Agent')}
+
     for f in hls:
         if f.get('manifest_url'):
-            return {'url': f['manifest_url'], 'kind': 'hls'}
+            return found(f, f['manifest_url'], 'hls')
     muxed = [f for f in formats if all(_tracks(f)) and f.get('url') and (f in hls or f.get('ext') == 'mp4')]
     if muxed:
         fits = [f for f in muxed if (f.get('height') or 0) <= max_height]
         best = (max(fits, key=lambda f: f.get('height') or 0) if fits
                 else min(muxed, key=lambda f: f.get('height') or 0))
-        return {'url': best['url'], 'kind': 'hls' if best in hls else 'file'}
-    return None
+        return found(best, best['url'], 'hls' if best in hls else 'file')
+    raise yt_dlp.utils.DownloadError('No streamable format')
 
 
 def stream(args):
     """Resolve a playable address without downloading anything."""
-    last_error = None
-    # visionos needs neither a token nor JavaScript, so it is quick. The second pass uses
-    # whatever yt-dlp itself currently considers best.
-    for clients in (['visionos'], None):
-        extra = {'extractor_args': {'youtube': {'player_client': clients}}} if clients else {}
-        try:
-            with yt_dlp.YoutubeDL(_options(args.get('job', 0), **extra)) as ydl:
-                info = _single(ydl.extract_info(args['url'], download=False, process=True))
-        except yt_dlp.utils.DownloadError as e:
-            last_error = e
-            continue
-        found = _pick_stream(info, args.get('max_height') or 1080)
-        if found:
-            return found
-    raise last_error or yt_dlp.utils.DownloadError('No streamable format')
+    return _each_session(args, _options(args.get('job', 0)), lambda ydl: _pick_stream(
+        _single(ydl.extract_info(args['url'], download=False)), args.get('max_height') or 1080))
 
 
 def download(args):
     """Download to ``stem.<format id>.<ext>`` files; Swift joins them afterwards."""
     job = args.get('job', 0)
     files = {}
+    last_event = 0
 
     def hook(d):
+        nonlocal last_event
+        if d.get('status') == 'downloading':
+            if time.monotonic() - last_event < 0.2:
+                return
+            last_event = time.monotonic()
         info = d.get('info_dict') or {}
         video, audio = _tracks(info)
         event = {
@@ -273,15 +306,22 @@ def download(args):
         job,
         format=args['format'],
         outtmpl={'default': args['stem'].replace('%', '%%') + '.%(format_id)s.%(ext)s'},
-        concurrent_fragment_downloads=max(1, min(16, args.get('fragments') or 4)),
+        concurrent_fragment_downloads=max(1, min(16, args.get('fragments') or 8)),
         progress_hooks=[hook],
         fixup='never',
         overwrites=True,
+        # YouTube slows down each connection. "dashy" splits its files into 10 MB pieces, which then
+        # download side by side like any other fragments.
+        extractor_args={'youtube': {'formats': ['dashy']}},
     )
-    with yt_dlp.YoutubeDL(options) as ydl:
+
+    def fetch(ydl):
+        files.clear()
         ydl.extract_info(args['url'], download=True)
-    if not files:
-        raise yt_dlp.utils.DownloadError('Nothing was downloaded')
+        if not files:
+            raise yt_dlp.utils.DownloadError('Nothing was downloaded')
+
+    _each_session(args, options, fetch)
     return {'files': list(files.values())}
 
 

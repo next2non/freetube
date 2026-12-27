@@ -29,17 +29,18 @@ final class SessionManager {
         log.info("[session] bootstrap: visitor data ensured")
     }
 
-    func signIn(with header: String) async {
+    func signIn(with header: String, cookies: [HTTPCookie]) async {
         log.info("[session] signIn called — header length=\(header.count, privacy: .public)")
         store.storeHeader(header)
+        store.storeExtractorSession(from: cookies)
         client.applyCookies(header)
         AuthState.shared.status = .loggedIn(displayName: nil)
         log.info("[session] signIn complete → status=.loggedIn")
     }
 
-    func signOut() async {
+    func signOut(resetGuest: Bool = false) async {
         log.info("[session] signOut called")
-        store.clear()
+        store.clear(guest: resetGuest)
         client.applyCookies("")
         // Drop the visitor token too — if cookies were stale, the token they were paired with may
         // also be invalid. `ensureVisitorData` below seeds a fresh one for the anonymous session.
@@ -55,6 +56,6 @@ final class SessionManager {
     /// Called by error-handling layer when 401-equivalent or `cookieExpired` is observed.
     func handleExpiredSession() async {
         log.error("[session] expired — clearing cookies and routing to login")
-        await signOut()
+        await signOut(resetGuest: true)
     }
 }

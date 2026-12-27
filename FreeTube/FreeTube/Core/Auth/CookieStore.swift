@@ -6,7 +6,9 @@ import OSLog
 final class CookieStore {
     static let shared = CookieStore()
 
-    static let keychainKey = "com.leshko.freetube.cookies"
+    nonisolated static let keychainKey = "com.leshko.freetube.cookies"
+    nonisolated static let extractorKeychainKey = "com.leshko.freetube.cookies.extractor.v1"
+    nonisolated static let guestKeychainKey = "com.leshko.freetube.cookies.guest.v1"
 
     /// CLAUDE.md §9 list. Login is only considered successful when *all* of these are present.
     static let requiredCookieNames: Set<String> = [
@@ -38,9 +40,70 @@ final class CookieStore {
         return header
     }
 
-    func clear() {
+    func clear(guest: Bool = true) {
         KeychainHelper.delete(Self.keychainKey)
-        log.info("[cookies] keychain cleared")
+        KeychainHelper.delete(Self.extractorKeychainKey)
+        if guest { KeychainHelper.delete(Self.guestKeychainKey) }
+        log.info("[cookies] account session cleared; guest reset=\(guest, privacy: .public)")
+    }
+
+    /// Keep the original YouTube-only scopes, paths and expiry for the Python cookie jar.
+    /// The legacy flattened header remains for YouTubeKit only; it may contain Google
+    /// cookies and must never be repurposed for arbitrary extraction.
+    func storeExtractorSession(from cookies: [HTTPCookie]) {
+        let scoped = cookies.compactMap { ExtractorSessionCookie(cookie: $0) }
+        KeychainHelper.delete(Self.extractorKeychainKey)
+        do {
+            try KeychainHelper.set(JSONEncoder().encode(scoped), for: Self.extractorKeychainKey)
+            log.info("[cookies] scoped extractor session saved (count=\(scoped.count, privacy: .public))")
+        } catch {
+            log.error("[cookies] could not save scoped extractor session")
+        }
+    }
+
+    /// Save only ordinary anonymous visitor and consent cookies from the
+    /// user-operated, isolated YouTube guest page. Never save account cookies.
+    @discardableResult
+    func storeGuestSession(from cookies: [HTTPCookie]) -> Bool {
+        guard KeychainHelper.data(for: Self.keychainKey) == nil,
+              !ExtractorSessionCookie.containsAccountCookies(cookies) else { return false }
+        let guest = cookies.compactMap { ExtractorSessionCookie(cookie: $0) }
+            .filter { $0.isGuestCookie && $0.isUsable() }
+        guard !guest.isEmpty else { return false }
+        do {
+            try KeychainHelper.set(JSONEncoder().encode(guest), for: Self.guestKeychainKey)
+            log.info("guest session saved (count=\(guest.count, privacy: .public))")
+            return true
+        } catch {
+            log.error("guest session could not be saved")
+            return false
+        }
+    }
+
+    func clearGuestSession() {
+        KeychainHelper.delete(Self.guestKeychainKey)
+    }
+
+    nonisolated static func hasGuestSession() -> Bool {
+        guard KeychainHelper.data(for: keychainKey) == nil,
+              let data = KeychainHelper.data(for: guestKeychainKey),
+              let cookies = try? JSONDecoder().decode([ExtractorSessionCookie].self, from: data)
+        else { return false }
+        return cookies.contains { $0.isGuestCookie && $0.isUsable() }
+    }
+
+    /// Select one session only, on the Python worker immediately before the job.
+    /// Guest mode never receives the account jar, even when the account jar is stale.
+    nonisolated static func loadExtractorSession(for urls: [String]) -> (cookies: [ExtractorSessionCookie], account: Bool) {
+        guard !urls.isEmpty, urls.allSatisfy(ExtractorSessionCookie.isYouTubeSource) else {
+            return ([], false)
+        }
+        let account = KeychainHelper.data(for: keychainKey) != nil
+        let key = account ? extractorKeychainKey : guestKeychainKey
+        guard let data = KeychainHelper.data(for: key),
+              let cookies = try? JSONDecoder().decode([ExtractorSessionCookie].self, from: data)
+        else { return ([], account) }
+        return (cookies.filter { $0.isUsable() && (account || $0.isGuestCookie) }, account)
     }
 
     /// Builds a `Cookie:` header string from a list of `HTTPCookie`. Filters to YouTube/Google

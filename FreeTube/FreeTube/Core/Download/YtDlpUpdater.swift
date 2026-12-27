@@ -19,6 +19,8 @@ final class YtDlpUpdater {
     private let preferences = UserPreferences()
 
     private(set) var isUpdating = false
+    private(set) var version = UserPreferences().ytDlpVersion
+    private(set) var lastUpdated = UserPreferences().lastYtDlpUpdate
     private(set) var lastResult: UpdateResult?
 
     enum UpdateResult: Equatable {
@@ -34,6 +36,7 @@ final class YtDlpUpdater {
         do {
             let versions = try await YtDlp.versions()
             preferences.ytDlpVersion = versions.ytDlp
+            version = versions.ytDlp
             log.info("yt-dlp \(versions.ytDlp, privacy: .public) on Python \(versions.python, privacy: .public)")
             if let problem = versions.updateError {
                 log.error("Discarded a yt-dlp update: \(problem, privacy: .public)")
@@ -57,9 +60,9 @@ final class YtDlpUpdater {
             // The final address names the release: …/releases/download/2026.12.12/yt-dlp. GitHub may
             // hide it behind its file host, in which case we only know that it is the latest one.
             let parts = response.url?.pathComponents ?? []
-            let version = parts.firstIndex(of: "download").flatMap { $0 + 1 < parts.count ? parts[$0 + 1] : nil }
-            if let version, version == preferences.ytDlpVersion {
-                lastResult = .noChange(version: version)
+            let newest = parts.firstIndex(of: "download").flatMap { $0 + 1 < parts.count ? parts[$0 + 1] : nil }
+            if let newest, newest == version {
+                lastResult = .noChange(version: newest)
                 return
             }
 
@@ -68,7 +71,8 @@ final class YtDlpUpdater {
             try? FileManager.default.removeItem(at: destination)
             try FileManager.default.moveItem(at: file, to: destination)
             preferences.lastYtDlpUpdate = Date()
-            lastResult = .success(version: version ?? String(localized: "the latest version"))
+            lastUpdated = Date()
+            lastResult = .success(version: newest ?? String(localized: "the latest version"))
         } catch {
             log.error("Update failed: \(error.localizedDescription, privacy: .public)")
             lastResult = .failure(message: error.localizedDescription)

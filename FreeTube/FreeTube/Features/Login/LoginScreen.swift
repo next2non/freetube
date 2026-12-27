@@ -3,7 +3,7 @@ import WebKit
 
 @available(iOS 17.0, *)
 struct LoginScreen: View {
-    @StateObject private var coordinator = LoginCoordinator()
+    @ObservedObject var coordinator: LoginCoordinator
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {

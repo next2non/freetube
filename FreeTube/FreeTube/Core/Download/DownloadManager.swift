@@ -275,6 +275,7 @@ final class DownloadManager: TemporaryDownloading {
             throw CancellationError()
         } catch {
             log.error("yt-dlp[\(video.id, privacy: .public)] threw: \(String(describing: error), privacy: .public)")
+            let extractionError = error
             // Try YouTubeKit's own addresses before giving up.
             do {
                 try await runYouTubeKitFallback(video: video, quality: quality, destination: destination, snapshotID: snapshotID)
@@ -297,10 +298,10 @@ final class DownloadManager: TemporaryDownloading {
                     id: snapshotID,
                     videoID: video.id,
                     title: video.title,
-                    state: .failed(error.localizedDescription),
+                    state: .failed(extractionError.localizedDescription),
                     createdAt: .now
                 ))
-                throw YouTubeServiceError.streamExtractionFailed
+                throw extractionError
             }
         }
 
@@ -494,7 +495,7 @@ final class DownloadManager: TemporaryDownloading {
         if let progressive = pickBestProgressive(formats: formats, maxHeight: maxHeight),
            let url = progressive.url {
             log.info("yt-dlp[\(video.id, privacy: .public)] fallback: progressive height=\(progressive.height ?? 0, privacy: .public)")
-            try await downloadStream(from: url, to: destination, videoID: video.id, snapshotID: snapshotID, title: video.title)
+            try await downloadStream(from: url, userAgent: progressive.userAgent, to: destination, videoID: video.id, snapshotID: snapshotID, title: video.title)
             return
         }
 
@@ -520,9 +521,9 @@ final class DownloadManager: TemporaryDownloading {
 
         log.info("yt-dlp[\(video.id, privacy: .public)] fallback: adaptive video height=\(videoFormat.height ?? 0, privacy: .public)")
         phaseByVideoID[video.id] = "video"
-        try await downloadStream(from: videoURL, to: videoFile, videoID: video.id, snapshotID: snapshotID, title: video.title)
+        try await downloadStream(from: videoURL, userAgent: videoFormat.userAgent, to: videoFile, videoID: video.id, snapshotID: snapshotID, title: video.title)
         phaseByVideoID[video.id] = "audio"
-        try await downloadStream(from: audioURL, to: audioFile, videoID: video.id, snapshotID: snapshotID, title: video.title)
+        try await downloadStream(from: audioURL, userAgent: audioFormat.userAgent, to: audioFile, videoID: video.id, snapshotID: snapshotID, title: video.title)
         phaseByVideoID[video.id] = "muxing"
         progressByVideoID.removeValue(forKey: video.id)
 
@@ -569,64 +570,19 @@ final class DownloadManager: TemporaryDownloading {
         }
     }
 
-    /// Downloads a single stream to `destination` with periodic progress updates fed into
-    /// `handleProgress` so the UI's progress bar moves.
-    private func downloadStream(from url: URL, to destination: URL, videoID: String, snapshotID: String, title: String) async throws {
-        try? FileManager.default.removeItem(at: destination)
+    /// Downloads one stream to `destination`. The system writes it to disk itself, which is much faster
+    /// than handling it byte by byte.
+    private func downloadStream(from url: URL, userAgent: String?, to destination: URL, videoID: String, snapshotID: String, title: String) async throws {
         var request = URLRequest(url: url)
-        // Match the TVHTML5_SIMPLY_EMBEDDED_PLAYER user-agent we set on `tvHtmlModel`.
-        // The CDN occasionally rejects requests whose UA doesn't match the client that minted
-        // the URL.
-        request.setValue("Mozilla/5.0 (PlayStation; PlayStation 4/12.55) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Safari/605.1.15", forHTTPHeaderField: "User-Agent")
-
-        let (asyncBytes, response) = try await URLSession.shared.bytes(for: request)
-        guard let http = response as? HTTPURLResponse else {
+        if let userAgent { request.setValue(userAgent, forHTTPHeaderField: "User-Agent") }
+        let (file, response) = try await URLSession.shared.download(for: request)
+        defer { try? FileManager.default.removeItem(at: file) }
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            log.error("[fallback] HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0, privacy: .public)")
             throw YouTubeServiceError.streamExtractionFailed
         }
-        guard (200..<300).contains(http.statusCode) else {
-            log.error("[fallback] HTTP \(http.statusCode, privacy: .public) from \(url.host ?? "?", privacy: .public)\(url.path, privacy: .public)")
-            throw YouTubeServiceError.streamExtractionFailed
-        }
-        let expected = http.expectedContentLength
-        let total = expected > 0 ? Int(expected) : 0
-
-        // Write the streamed bytes to disk in 64 KB chunks so we don't buffer the entire
-        // video in memory. Emit progress on every chunk; `handleProgress` itself throttles
-        // the UI publish rate to ~5/sec.
-        FileManager.default.createFile(atPath: destination.path, contents: nil)
-        guard let handle = try? FileHandle(forWritingTo: destination) else {
-            throw YouTubeServiceError.streamExtractionFailed
-        }
-        defer { try? handle.close() }
-
-        var buffer = Data()
-        buffer.reserveCapacity(65_536)
-        var written = 0
-        for try await byte in asyncBytes {
-            buffer.append(byte)
-            if buffer.count >= 65_536 {
-                try handle.write(contentsOf: buffer)
-                written += buffer.count
-                buffer.removeAll(keepingCapacity: true)
-                handleProgress(
-                    status: "downloading",
-                    downloaded: written,
-                    total: total,
-                    speed: 0,
-                    eta: 0,
-                    phase: phaseByVideoID[videoID] ?? "stream",
-                    snapshotID: snapshotID,
-                    videoID: videoID,
-                    videoTitle: title
-                )
-            }
-        }
-        if !buffer.isEmpty {
-            try handle.write(contentsOf: buffer)
-            written += buffer.count
-        }
-        try handle.close()
-        log.info("[fallback] wrote \(written, privacy: .public) bytes to \(destination.lastPathComponent, privacy: .public)")
+        try? FileManager.default.removeItem(at: destination)
+        try FileManager.default.moveItem(at: file, to: destination)
     }
 
     /// Picks the highest-resolution progressive (single-file, both-tracks) format whose height

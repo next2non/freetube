@@ -74,11 +74,11 @@ final class PlayerStateManager {
     private var defaultRateObservation: NSKeyValueObservation?
     init(
         queue: QueueManager = QueueManager(),
-        resolver: any PlaybackResolving = PlaybackResolver(),
+        resolver: (any PlaybackResolving)? = nil,
         preferences: UserPreferences = UserPreferences()
     ) {
         self.queue = queue
-        self.resolver = resolver
+        self.resolver = resolver ?? PlaybackResolver()
         self.preferences = preferences
         // Keep the audio track running when the player view goes off-screen (popup minimize, app
         // backgrounded). Without this, AVPlayer pauses video tracks as soon as their pixel buffer
@@ -384,7 +384,7 @@ final class PlayerStateManager {
         } catch {
             guard !Task.isCancelled, currentVideo?.id == video.id else { return }
             log.error("resolveAndPlay: no stream for \(video.id, privacy: .public): \(String(describing: error), privacy: .public)")
-            loadState = .failed(Self.streamFailedMessage)
+            loadState = .failed(Self.message(for: error))
             return
         }
         // Fire-and-forget queue fill — uses YouTube's `/next` (WEB) endpoint, independent of the
@@ -408,17 +408,32 @@ final class PlayerStateManager {
 
     private static let streamFailedMessage = String(localized: "Couldn't stream this video. You can try Download in the ••• menu.")
 
+    private static func message(for error: Error) -> String {
+        (error as? MediaExtractionFailure)?.errorDescription ?? streamFailedMessage
+    }
+
     private func open(_ source: PlaybackSource, autoplay: Bool, at position: TimeInterval = 0) {
-        let item = AVPlayerItem(url: source.url)
-        if case .stream(_, let provider) = source {
+        let item: AVPlayerItem
+        switch source {
+        case .localFile(let file):
+            streamProvider = nil
+            item = AVPlayerItem(url: file)
+        case .stream(let url, let userAgent, let provider):
             streamProvider = provider
+            let options: [String: Any] = userAgent.map { [AVURLAssetHTTPUserAgentKey: $0] } ?? [:]
+            item = AVPlayerItem(asset: AVURLAsset(url: url, options: options))
             // HLS picks its own quality; keep it within the user's limit. The square leaves room for
             // vertical videos.
             let height = Double(max(preferences.preferredQuality.heightCap ?? 1080, 144))
             let side = (height * 16 / 9).rounded(.up)
             item.preferredMaximumResolution = CGSize(width: side, height: side)
-        } else {
-            streamProvider = nil
+            // An address can also just never answer. Don't leave the user looking at a black screen.
+            Task { [weak self, weak item] in
+                try? await Task.sleep(for: .seconds(12))
+                guard let self, let item, item === self.openItem, item.status == .unknown else { return }
+                self.log.notice("Stream didn't open in time")
+                self.recover(from: item)
+            }
         }
         loadItem(item)
         if position > 1 { seek(to: position) }
@@ -448,7 +463,7 @@ final class PlayerStateManager {
                 open(source, autoplay: true, at: position)
             } catch {
                 guard !Task.isCancelled, currentVideo?.id == video.id else { return }
-                loadState = .failed(Self.streamFailedMessage)
+                loadState = .failed(Self.message(for: error))
             }
         }
     }

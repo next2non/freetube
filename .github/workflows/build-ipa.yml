@@ -13,8 +13,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # GitHub is often short of Macs, so ask for two kinds. Either one's IPA is fine.
   build:
-    runs-on: xcode-27
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [xcode-27, macos-26]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -23,7 +28,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: FreeTube/Engine/Frameworks
-          key: engine-${{ runner.os }}-${{ hashFiles('FreeTube/Engine/scripts/**', 'FreeTube/Engine/python/requirements.txt') }}
+          key: engine-${{ matrix.runner }}-${{ hashFiles('FreeTube/Engine/scripts/**', 'FreeTube/Engine/python/requirements.txt') }}
 
       - name: Prepare the engine (first run builds FFmpeg)
         run: |
@@ -68,32 +73,34 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.IPA_NAME }}
+          name: ${{ env.IPA_NAME }}-${{ matrix.runner }}
           path: ${{ env.IPA_NAME }}.ipa
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
         with:
-          name: simulator-app
+          name: simulator-app-${{ matrix.runner }}
           path: FreeTube-simulator.zip
           retention-days: 3
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: build-logs
+          name: build-logs-${{ matrix.runner }}
           path: build-*.log
           if-no-files-found: ignore
 
   # Opens the app on iOS 27 and checks that it stays open and that the engine runs.
   ios27-launch:
     needs: build
+    if: ${{ !cancelled() }}
     runs-on: xcode-27
     timeout-minutes: 30
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: simulator-app
+          pattern: simulator-app-*
+          merge-multiple: true
 
       - name: Launch on iOS 27
         run: |

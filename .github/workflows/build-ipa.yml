@@ -24,8 +24,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Cache Python and FFmpeg
-        uses: actions/cache@v4
+      - name: Reuse Python and FFmpeg from an earlier build
+        id: engine
+        uses: actions/cache/restore@v4
         with:
           path: FreeTube/Engine/Frameworks
           key: engine-${{ matrix.runner }}-${{ hashFiles('FreeTube/Engine/scripts/**', 'FreeTube/Engine/python/requirements.txt') }}
@@ -34,6 +35,13 @@ jobs:
         run: |
           xcodebuild -version
           bash FreeTube/Engine/scripts/bootstrap.sh
+
+      - name: Keep Python and FFmpeg for later builds
+        if: steps.engine.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: FreeTube/Engine/Frameworks
+          key: ${{ steps.engine.outputs.cache-primary-key }}
 
       - name: Build for iPhone and simulator
         run: |

@@ -100,7 +100,7 @@ make -j"$JOBS" libavcodec/libavcodec.a libavformat/libavformat.a libavfilter/lib
 LIBS="libavcodec/libavcodec.a libavformat/libavformat.a libavfilter/libavfilter.a libavutil/libavutil.a libswscale/libswscale.a libswresample/libswresample.a"
 if [ "$TARGET" != host ]; then
   for need in H264_VIDEOTOOLBOX_ENCODER SECURETRANSPORT LIBMP3LAME_ENCODER HTTPS_PROTOCOL; do
-    cat config.h config_components.h | grep -q "define CONFIG_$need 1" || { echo "Missing $need" >&2; exit 1; }
+    grep -q "define CONFIG_$need 1" config.h config_components.h || { echo "Missing $need" >&2; exit 1; }
   done
   mkdir -p "$OUT/$TARGET"
   # shellcheck disable=SC2046,SC2086

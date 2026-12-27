@@ -37,6 +37,34 @@ struct MediaSourceTests {
                                 subtitles: [], descriptionText: nil, extractor: nil)
         precondition(MediaSource(media: media).direct(quality: .p360).first?.url == hls)
         precondition(MediaStream(url: URL(string: "file:///tmp/fixture.mp4"), kind: .combined, userAgent: nil) == nil)
+        let probe = """
+        {"id":"fixture","title":"Fixture","duration":42,"http_headers":{"User-Agent":"fixture-agent"},"formats":[
+          {"format_id":"18","url":"https://example.invalid/combined.mp4","ext":"mp4","vcodec":"avc1","acodec":"mp4a","height":360,"protocol":"https"},
+          {"format_id":"140","url":"https://example.invalid/audio.m4a","ext":"m4a","vcodec":"none","acodec":"mp4a","protocol":"https"},
+          {"format_id":"drm","url":"https://example.invalid/drm.mp4","has_drm":true,"vcodec":"avc1","acodec":"mp4a"},
+          {"format_id":"invalid","url":"file:///tmp/fixture.mp4","vcodec":"avc1","acodec":"mp4a"}
+        ]}
+        """
+        let decoded = try RemoteMediaDecoder.decode(Data(probe.utf8), originalURL: "https://example.invalid/watch")
+        precondition(decoded.title == "Fixture" && decoded.formats.count == 2)
+        precondition(decoded.formats.first?.height == 360)
+        precondition(decoded.formats.first?.userAgent == "fixture-agent")
+        precondition(MediaSource(media: decoded).direct(quality: .p360).first?.url == combined)
+        for (input, expected) in [
+            ("null", MediaExtractionFailure.empty),
+            ("{}", MediaExtractionFailure.invalidData),
+            (#"{"id":"fixture","title":"Fixture","formats":[]}"#, MediaExtractionFailure.noFormats)
+        ] {
+            do {
+                _ = try RemoteMediaDecoder.decode(Data(input.utf8), originalURL: "https://example.invalid/watch")
+                preconditionFailure("Unexpected successful empty probe")
+            } catch let failure as MediaExtractionFailure {
+                precondition(failure == expected)
+            }
+        }
+        precondition(MediaExtractionFailure.classify("CERTIFICATE_VERIFY_FAILED") == .tls)
+        precondition(MediaExtractionFailure.classify("ModuleNotFoundError: test") == .engine)
+        precondition(MediaExtractionFailure.classify("HTTP Error 403") == .access)
         print("Media source fixtures passed")
     }
 }

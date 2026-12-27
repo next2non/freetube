@@ -46,6 +46,7 @@ jobs:
           xcrun swiftc -swift-version 5 \
             "$models/Video.swift" "$models/VideoQuality.swift" "$models/VideoFormat.swift" \
             "$models/VideoInfo.swift" "$models/RemoteMedia.swift" "$models/MediaSource.swift" \
+            "$models/MediaExtractionFailure.swift" "$models/RemoteMediaDecoder.swift" \
             tests/MediaSourceTests.swift -o /tmp/freetube-source-tests
           /tmp/freetube-source-tests | tee diagnostics/media-source-tests.txt
 
@@ -87,6 +88,12 @@ jobs:
           curl --fail --location --retry 3 https://github.com/yt-dlp/ejs/releases/download/0.9.0/yt_dlp_ejs-0.9.0-py3-none-any.whl -o modern-runtime/ejs.whl
           echo "26645e3c6ef8cf9fe1ecd99fbbc56c4e2571ee00d0e405bf042b8ceeed55659b  modern-runtime/ejs.whl" | shasum -a 256 -c -
           python3 -m zipfile --test modern-runtime/ejs.whl
+          # Mozilla CA roots (certifi data, MPL-2.0) for the embedded OpenSSL runtime.
+          certifi=https://raw.githubusercontent.com/certifi/python-certifi/bf6a4859116b0cba96673893e394298bbe529b1f
+          curl --fail --location --retry 3 "$certifi/certifi/cacert.pem" -o modern-runtime/cacert.pem
+          echo "bb92c6ac31c92f4f553bffd6bf093db02c858c23e111b0b4df9bafa3fdbe00d1  modern-runtime/cacert.pem" | shasum -a 256 -c -
+          curl --fail --location --retry 3 "$certifi/LICENSE" -o modern-runtime/ca-LICENSE.txt
+          echo "e93716da6b9c0d5a4a1df60fe695b370f0695603d21f6f83f053e42cfc10caf7  modern-runtime/ca-LICENSE.txt" | shasum -a 256 -c -
           python3 scripts/package-python-runtime.py --check-source modern-runtime/support "$APP" modern-runtime/ejs.whl | tee diagnostics/python-source-layout.txt
 
       - name: Build unsigned arm64 app
@@ -112,12 +119,17 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/package-python-runtime.py modern-runtime/support "$APP" modern-runtime/ejs.whl | tee diagnostics/python-runtime.txt
+          cp modern-runtime/cacert.pem "$APP/freetube-ca-bundle.pem"
+          cp modern-runtime/ca-LICENSE.txt "$APP/freetube-ca-LICENSE.txt"
           # Validate the EJS wheel and engine using the runner's Python if it is >=3.11;
           # this checks the package versions, not device-side Python initialization.
           python3 - <<'PY'
-          import os, sys
+          import os, sys, ssl
           from pathlib import Path
           app = Path(os.environ["APP"])
+          roots = ssl.create_default_context(cafile=str(app / "freetube-ca-bundle.pem")).cert_store_stats()["x509_ca"]
+          assert roots > 0, roots
+          print("Verified bundled TLS trust roots:", roots)
           sys.path[:0] = [str(app / "python-packages"), str(app / "yt-dlp-compatible.zip")]
           from yt_dlp.version import __version__
           import yt_dlp_ejs
@@ -133,6 +145,8 @@ jobs:
           set -euo pipefail
           test -f "$APP/Info.plist"
           test -f "$APP/yt-dlp-compatible.zip"
+          test -s "$APP/freetube-ca-bundle.pem"
+          test -s "$APP/freetube-ca-LICENSE.txt"
           plutil -lint "$APP/Info.plist"
           binary="$APP/$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$APP/Info.plist")"
           test -f "$binary"

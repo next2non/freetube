@@ -298,6 +298,7 @@ final class FetchViewModel {
     /// as `PythonError.exception(_:)`; the embedded Python traceback is too verbose for the
     /// UI, so we strip to the last line.
     private static func userFacingMessage(for error: Error) -> String {
+        if let description = (error as? LocalizedError)?.errorDescription { return description }
         let raw = String(describing: error)
         // Common pattern: "PythonError.exception(<text>)" with text containing "ERROR: ..."
         if let range = raw.range(of: "ERROR:") {

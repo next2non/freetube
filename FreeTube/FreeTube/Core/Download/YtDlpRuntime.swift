@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import OSLog
 import PythonKit
 
 /// Experimental independently embedded CPython 3.13. PythonKit sees one interpreter;
@@ -12,6 +13,7 @@ nonisolated enum YtDlpRuntime {
     static let sha256 = "64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf"
     private static var library: UnsafeMutableRawPointer?
     private static var runtimeReady = false
+    private static let log = AppLog(subsystem: "com.leshko.freetube", category: "YtDlpRuntime")
 
     static func withInterpreter<T>(_ work: () throws -> T) throws -> T {
         try initialize()
@@ -27,7 +29,7 @@ nonisolated enum YtDlpRuntime {
             return try work()
         } catch let error as PythonError {
             // Do not move PythonObject-backed exceptions off the Python worker.
-            throw RuntimeError.pythonFailure(String(describing: error).split(separator: "\n").last.map(String.init) ?? "Python operation failed")
+            throw MediaExtractionFailure.classify(String(describing: error))
         }
     }
 
@@ -45,6 +47,13 @@ nonisolated enum YtDlpRuntime {
         }
         let data = try Data(contentsOf: archive)
         guard SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == sha256 else { throw RuntimeError.invalidArchive }
+        guard let ca = Bundle.main.url(forResource: "freetube-ca-bundle", withExtension: "pem"),
+              let caData = try? Data(contentsOf: ca),
+              SHA256.hash(data: caData).map({ String(format: "%02x", $0) }).joined()
+                == "bb92c6ac31c92f4f553bffd6bf093db02c858c23e111b0b4df9bafa3fdbe00d1" else {
+            throw RuntimeError.certificatesUnavailable
+        }
+        setenv("SSL_CERT_FILE", ca.path, 1)
         let path = frameworks.appendingPathComponent("Python.framework/Python").path
         setenv("PYTHONHOME", home.path, 1)
         setenv("PYTHONPATH", [stdlib.path, stdlib.appendingPathComponent("lib-dynload").path, packages.path, archive.path].joined(separator: ":"), 1)
@@ -70,7 +79,13 @@ nonisolated enum YtDlpRuntime {
         guard !runtimeReady else { return }
         let sys = try Python.attemptImport("sys")
         guard Int(sys.version_info.major) == 3, Int(sys.version_info.minor) == 13 else { throw RuntimeError.versionMismatch }
-        _ = try Python.attemptImport("ssl")
+        let ssl = try Python.attemptImport("ssl")
+        let context = try ssl.create_default_context.throwing.dynamicallyCall(withArguments: [])
+        let stats = try context.cert_store_stats.throwing.dynamicallyCall(withArguments: [])
+        guard let roots = stats.checking["x509_ca"].flatMap(Int.init), roots > 0 else {
+            throw RuntimeError.certificatesUnavailable
+        }
+        log.info("Python TLS trust store loaded: \(roots, privacy: .public) CA certificates")
         _ = try Python.attemptImport("yt_dlp_ejs")
         // CPython on iOS cannot launch subprocesses. The existing JSCore bridge is
         // layered onto this inert base before yt-dlp imports its Popen subclass.
@@ -104,13 +119,13 @@ nonisolated enum YtDlpRuntime {
     }
 
     enum RuntimeError: LocalizedError {
-        case invalidArchive, versionMismatch, missingRuntime, pythonFailure(String)
+        case invalidArchive, versionMismatch, missingRuntime, certificatesUnavailable
         var errorDescription: String? {
             switch self {
             case .invalidArchive: return "The bundled experimental yt-dlp archive failed verification."
             case .versionMismatch: return "The embedded Python or yt-dlp version does not match this build."
             case .missingRuntime: return "The bundled Python 3.13 runtime could not be loaded."
-            case .pythonFailure(let message): return "Python engine failed: \(message)"
+            case .certificatesUnavailable: return "Python TLS trust certificates are missing or invalid."
             }
         }
     }

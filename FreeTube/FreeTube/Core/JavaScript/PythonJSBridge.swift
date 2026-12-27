@@ -2,39 +2,8 @@ import Foundation
 import OSLog
 import PythonKit
 
-/// Glue that wires `JavaScriptCore` into the embedded yt-dlp Python runtime so YouTube's
-/// N/SIG challenges (the obfuscated functions in player.js that protect stream URLs) get
-/// solved transparently — same as a desktop install with `deno` available, just running
-/// on JavaScriptCore instead of V8.
-///
-/// **Four pieces, all installed by `install()`:**
-/// 1. `builtins.eval_js(code) -> str` — Python-callable hook that runs JS via
-///    `JSEvaluator`, wrapping the source so `console.log` output is captured and returned.
-/// 2. **`yt_dlp_ejs` package shim** — three synthetic modules in `sys.modules`
-///    (`yt_dlp_ejs`, `yt_dlp_ejs.yt`, `yt_dlp_ejs.yt.solver`) that expose `version`,
-///    `core()`, `lib()` reading from the bundled `core.min.js` / `lib.min.js`. yt-dlp's
-///    `_pypackage_source` finds this via `from yt_dlp.dependencies import yt_dlp_ejs` and
-///    uses the JS content as its challenge-solver script source.
-/// 3. **`DenoJsRuntime._info` stub** — replaces the real binary-probe with a function that
-///    returns `JsRuntimeInfo(name='deno', path=..., version='2.0.0', version_tuple=(2,0,0),
-///    supported=True)`. Without this, yt-dlp's `_js_runtimes['deno'].info` would be `None`
-///    (no deno binary on iOS) and the whole EJS path gets skipped.
-/// 4. **`subprocess.Popen` extension** — the YoutubeDL-iOS package already replaced
-///    `subprocess.Popen` with its ffmpeg-only `Pop` class. We monkey-patch `Pop.__init__`
-///    and `Pop.communicate` to also recognize argv starting with our fake deno path
-///    (`/dev/null/freetube-deno`), route stdin through `eval_js`, and return the JS result
-///    on stdout. `yt_dlp.utils.Popen` inherits from `Pop`, so this propagates to yt-dlp's
-///    EJS provider without it knowing anything has changed.
-///
-/// **Ordering matters.** `install()` must be called **after** `YtDlp()`'s init has run
-/// (which triggers `injectFakePopen` in YoutubeDL-iOS) and **before** `ydl.download`
-/// (which triggers JSC provider registration and the first call to `_js_runtimes`). The
-/// `freetube_yt_dlp` function in `FreeTubeYtDlp.swift` enforces this ordering.
-///
-/// **What we don't do:** we don't intercept ffmpeg/ffprobe — those still flow through the
-/// YoutubeDL-iOS `popenHandler` path (now reached via fall-through from our patched
-/// `Pop.__init__`). And we don't intercept `node`/`bun`/`quickjs` — yt-dlp's preference
-/// ranks `deno` highest at 1000 and uses it if available, so wiring just deno is enough.
+/// Connects the bundled EJS provider to JavaScriptCore on the Python worker.
+/// The in-process adapter is validated before the extractor uses it.
 @available(iOS 17.0, *)
 nonisolated enum PythonJSBridge {
     private static let log = AppLog(subsystem: "com.leshko.freetube", category: "JSBridge")
@@ -48,20 +17,35 @@ nonisolated enum PythonJSBridge {
     /// heap-allocated bridge; we keep a Swift-side strong ref so the bridge isn't torn
     /// down while Python still holds the function as `builtins.eval_js`.
     private static var retainedEvalJS: PythonFunction?
+    private static var installed = false
 
-    /// Installs all four pieces. Safe to call multiple times — each piece guards against
-    /// double-install (re-binding `builtins.eval_js`, idempotent `sys.modules` writes,
-    /// idempotent monkey-patches via a sentinel attribute).
-    static func install() {
-        installEvalJSBuiltin()
-        installRuntimeStub()
-        installPopenExtension()
-        log.info("PythonJSBridge installed (eval_js + bundled EJS package + runtime adapter)")
-    }
-
-    private static func runSimpleString(_ source: String) {
-        do { try YtDlpRuntime.runCode(source) }
-        catch { log.error("JS bridge initialization failed") }
+    /// Verify the callback, packaged solver resources and actual process adapter
+    /// using a local synthetic script; no media or network request is needed.
+    static func install() throws {
+        guard !installed else { return }
+        do {
+            installEvalJSBuiltin()
+            try installRuntimeStub()
+            try installPopenExtension()
+            try YtDlpRuntime.runCode("""
+            import subprocess
+            from yt_dlp.utils import Popen
+            from yt_dlp.utils._jsruntime import DenoJsRuntime
+            from yt_dlp_ejs.yt.solver import core, lib
+            assert core() and lib()
+            assert DenoJsRuntime('/dev/null/freetube-deno').info.supported
+            _out, _err, _code = Popen.run(
+                ['/dev/null/freetube-deno', 'run', '-'],
+                input="console.log('freetube-bridge-ok');",
+                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            assert _code == 0 and not _err and _out.strip() == 'freetube-bridge-ok'
+            """)
+            installed = true
+            log.info("Python/EJS JavaScript adapter self-test passed")
+        } catch {
+            log.error("Python/EJS JavaScript adapter self-test failed")
+            throw MediaExtractionFailure.bridge
+        }
     }
 
     // MARK: - 1. eval_js builtin
@@ -123,89 +107,6 @@ nonisolated enum PythonJSBridge {
         """
     }
 
-    // MARK: - 2. yt_dlp_ejs package shim
-
-    /// Installs the three synthetic modules. Reads bundled JS once and binds it into the
-    /// modules' `core()` / `lib()` closures. Errors loading from the bundle abort the
-    /// install (with a log) — `_has_ejs` will then be falsy and yt-dlp will fall through
-    /// to the (non-pypackage) sources, which we don't ship either, so the EJS path will be
-    /// effectively disabled. That's the correct fail-safe behavior.
-    private static func installEJSPackageShim() {
-        let coreJS: String
-        let libJS: String
-        do {
-            coreJS = try EJSResources.core()
-            libJS = try EJSResources.lib()
-        } catch {
-            log.error("EJS resources not found — skipping yt_dlp_ejs shim: \(String(describing: error), privacy: .public)")
-            return
-        }
-
-        // Park the JS bodies on `builtins` so the Python setup code can read them without
-        // string-escaping issues across the Swift → runSimpleString boundary.
-        let builtins = Python.import("builtins")
-        builtins.__ft_ejs_core_js__ = PythonObject(coreJS)
-        builtins.__ft_ejs_lib_js__ = PythonObject(libJS)
-        builtins.__ft_ejs_version__ = PythonObject(EJSResources.version)
-
-        runSimpleString(ejsPackageShimPython)
-        log.info("yt_dlp_ejs shim installed (core=\(coreJS.count) bytes, lib=\(libJS.count) bytes, version=\(EJSResources.version, privacy: .public))")
-    }
-
-    /// Python that builds `yt_dlp_ejs`, `yt_dlp_ejs.yt`, and `yt_dlp_ejs.yt.solver` as
-    /// `types.ModuleType` instances and registers them in `sys.modules`. Each module is
-    /// also attached as an attribute of its parent so `yt_dlp_ejs.yt.solver` works as
-    /// attribute access (which is what `from yt_dlp.dependencies import yt_dlp_ejs as
-    /// _has_ejs` + later `yt_dlp_ejs.yt.solver.core()` relies on).
-    ///
-    /// The `core()` / `lib()` closures pull from the `__ft_ejs_*_js__` builtins set
-    /// before this script runs; that lets us avoid embedding ~158 KB of JS inside a
-    /// Python triple-quoted string.
-    private static let ejsPackageShimPython = """
-    import sys
-    import types
-    import builtins
-
-    # Idempotency: if already installed, just refresh content (in case of version bump).
-    _existing = sys.modules.get('yt_dlp_ejs')
-    if _existing is None or not hasattr(_existing, '_freetube_shim'):
-        _ejs = types.ModuleType('yt_dlp_ejs')
-        _ejs.__path__ = []  # marks it as a package so submodule imports resolve
-        _ejs._freetube_shim = True
-        _ejs.version = builtins.__ft_ejs_version__
-        _ejs.__version__ = builtins.__ft_ejs_version__
-
-        _ejs_yt = types.ModuleType('yt_dlp_ejs.yt')
-        _ejs_yt.__path__ = []
-        _ejs.yt = _ejs_yt
-
-        _ejs_solver = types.ModuleType('yt_dlp_ejs.yt.solver')
-
-        def _core():
-            return builtins.__ft_ejs_core_js__
-
-        def _lib():
-            return builtins.__ft_ejs_lib_js__
-
-        _ejs_solver.core = _core
-        _ejs_solver.lib = _lib
-        _ejs_yt.solver = _ejs_solver
-
-        sys.modules['yt_dlp_ejs'] = _ejs
-        sys.modules['yt_dlp_ejs.yt'] = _ejs_yt
-        sys.modules['yt_dlp_ejs.yt.solver'] = _ejs_solver
-
-    # If yt_dlp.dependencies was imported BEFORE our shim landed, its `yt_dlp_ejs`
-    # attribute was set to `None` by the `except ImportError: yt_dlp_ejs = None` path.
-    # Rebind it so existing `from yt_dlp.dependencies import yt_dlp_ejs as _has_ejs`
-    # readers see truthy on next attribute access. (For modules that already imported
-    # via `from ... import yt_dlp_ejs`, the local name is frozen — but those modules
-    # haven't been loaded yet at this point in our flow.)
-    _yt_dlp_deps = sys.modules.get('yt_dlp.dependencies')
-    if _yt_dlp_deps is not None:
-        _yt_dlp_deps.yt_dlp_ejs = sys.modules['yt_dlp_ejs']
-    """
-
     // MARK: - 3. DenoJsRuntime info stub
 
     /// Replaces `yt_dlp.utils._jsruntime.DenoJsRuntime._info` with a function that returns
@@ -214,8 +115,8 @@ nonisolated enum PythonJSBridge {
     /// `Popen.run(...)`. Our `Pop` patch handles that path too, but the cleaner contract
     /// is to short-circuit the probe — yt-dlp's other call sites for `runtime_info` (e.g.
     /// `is_available`) check the cached property, so a stub here covers them all.
-    private static func installRuntimeStub() {
-        runSimpleString(runtimeStubPython)
+    private static func installRuntimeStub() throws {
+        try YtDlpRuntime.runCode(runtimeStubPython)
         log.info("DenoJsRuntime._info stub installed")
     }
 
@@ -238,7 +139,7 @@ nonisolated enum PythonJSBridge {
             DenoJsRuntime._freetube_patched = True
     except Exception as _e:
         import sys
-        print('PythonJSBridge: DenoJsRuntime patch failed:', _e, file=sys.stderr)
+        raise
     """
 
     // MARK: - 4. Pop extension (subprocess.Popen monkey-patch)
@@ -253,10 +154,10 @@ nonisolated enum PythonJSBridge {
     /// Popen(subprocess.Popen):` with the *original* (pre-patch) `Pop` as its base.
     /// Rebinding `subprocess.Popen` to a new class wouldn't affect that MRO. Modifying
     /// the existing `Pop`'s methods does — Python looks up methods dynamically.
-    private static func installPopenExtension() {
+    private static func installPopenExtension() throws {
         let fakePathPyLiteral = "'\(fakeDenoPath)'"
         let py = popenExtensionPython.replacingOccurrences(of: "__FAKE_DENO_PATH__", with: fakePathPyLiteral)
-        runSimpleString(py)
+        try YtDlpRuntime.runCode(py)
         log.info("Pop class extended with deno handler (path=\(fakeDenoPath, privacy: .public))")
     }
 

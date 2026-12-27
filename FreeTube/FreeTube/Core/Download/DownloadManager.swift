@@ -89,7 +89,7 @@ actor PythonRunner {
                     log.info("[PythonRunner.run] job completed")
                     continuation.resume()
                 } catch {
-                    log.error("[PythonRunner.run] job threw: \(String(describing: error), privacy: .public)")
+                    log.error("[PythonRunner.run] job threw: \(error.localizedDescription, privacy: .private)")
                     continuation.resume(throwing: error)
                 }
             }
@@ -129,7 +129,7 @@ actor PythonRunner {
                     log.info("[PythonRunner.runIsolated] work returned successfully")
                     continuation.resume(returning: result)
                 } catch {
-                    log.error("[PythonRunner.runIsolated] work threw: \(String(describing: error), privacy: .public)")
+                    log.error("[PythonRunner.runIsolated] work threw: \(error.localizedDescription, privacy: .private)")
                     continuation.resume(throwing: error)
                 }
             }
@@ -529,7 +529,8 @@ final class DownloadManager: TemporaryDownloading {
                     if complete { break }
                 } catch {
                     lastError = error
-                    log.notice("download source \(tier.rawValue, privacy: .public) unavailable")
+                    let category = (error as? MediaExtractionFailure)?.rawValue ?? "unavailable"
+                    log.notice("download source \(tier.rawValue, privacy: .public) failed category=\(category, privacy: .public)")
                 }
             }
 
@@ -568,6 +569,8 @@ final class DownloadManager: TemporaryDownloading {
             if !Task.isCancelled {
                 let failure = (error as? TransferError)?.localizedDescription
                     ?? (error as? MediaFileTransfer.Failure)?.localizedDescription
+                    ?? (error as? MediaExtractionFailure)?.localizedDescription
+                    ?? (error as? YtDlpRuntime.RuntimeError)?.localizedDescription
                     ?? "Download failed during media extraction or assembly. Try another format or check the connection."
                 publish(snapshot: DownloadTaskSnapshot(id: snapshotID, videoID: video.id, title: video.title,
                                                         state: .failed(failure), createdAt: createdAt))
@@ -621,7 +624,7 @@ final class DownloadManager: TemporaryDownloading {
         let input = staging.appendingPathComponent("extractor", isDirectory: true)
         try FileManager.default.createDirectory(at: input, withIntermediateDirectories: true)
         let template = input.appendingPathComponent("media.%(format_id)s.%(ext)s").path
-        let argv = ["--ignore-config", "--no-playlist", "--no-simulate", "--no-check-certificates",
+        let argv = ["--ignore-config", "--no-playlist", "--no-simulate", "--no-ignore-errors",
                     "--socket-timeout", "20", "--no-progress", "--ffmpeg-location", "/dev/null/no-ffmpeg",
                     "--fixup", "never", "--hls-prefer-native", "--concurrent-fragments", String(max(1, min(16, preferences.concurrentFragments))),
                     "-f", Self.formatString(for: quality), "-o", template,
